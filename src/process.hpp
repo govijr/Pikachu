@@ -72,6 +72,14 @@ class Processes {
   bool told_exit(int id) const;  // the model has been told this process exited
 
   std::vector<std::string> list() const;  // running processes, for the user
+  // The background processes, and the last ones that ended, for showing them elsewhere. From now on `<log>.end` says how
+  // each ended, once it has.
+  struct View {
+    int id = 0;
+    bool running = false;
+    std::string command, status, log;  // `log`: its whole output, as plain text, or ""
+  };
+  std::vector<View> views();
   bool stop(int id);                      // false if there is no such process
   size_t stop_all();                      // also deletes the logs; returns how many were running
   // Lets go of the running processes, so they outlive pikachu: their output goes on to their logs. Those with a

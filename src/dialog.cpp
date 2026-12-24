@@ -3,6 +3,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include "session_status.hpp"
 #include "term_ui.hpp"
 
 namespace ax {
@@ -13,6 +14,7 @@ std::string trim(const std::string& s) {
 }
 
 std::optional<std::string> TerminalDialog::pick(Choices choices) {
+  const SessionStatus::Asking asking(status_, ProgramStatus::Kind::Question, choices.title);
   if (!choices.subtitle.empty()) choices.title += "\n" + choices.subtitle;
   const std::string command = choose_in_terminal(term_, choices);
   if (command.empty()) return {};
@@ -20,6 +22,7 @@ std::optional<std::string> TerminalDialog::pick(Choices choices) {
 }
 
 std::optional<std::string> TerminalDialog::ask(const Question& q) {
+  const SessionStatus::Asking asking(status_, q.secret ? ProgramStatus::Kind::Auth : ProgramStatus::Kind::Question, q.title);
   term_.ensure_newline();
   term_.styled(ansi::bold, visible(q.title) + "\n");
   if (!q.subtitle.empty()) term_.styled(ansi::dim, visible(q.subtitle) + "\n");

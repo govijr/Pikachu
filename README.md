@@ -328,6 +328,21 @@ Approvals are answered in the prompt: `y`, `a` (always) or `n`, then Enter, or t
 the half second after a question appears don't answer it. `/restore <id>` doesn't ask again, as typing the id confirms
 it. `/resume` lists conversations, and `/resume <number>` continues one.
 
+### In Rex
+
+In [Rex](https://www.superlogical.com/rex), pikachu tells the terminal what it is doing, so tabs and the session picker show
+when it works, needs your approval, has finished or has failed. Child agents in team mode are reported too. This uses the
+[Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501); `PIKACHU_STATUS=on` sends it
+to any terminal, and `off` sends nothing.
+
+It also tells Rex how to continue the open conversation (OSC 7577), so Rex can bring it back after a restart or crash, but
+not after you quit. Rex only does that for programs you trust: add the rule in [docs/rex.md](docs/rex.md) to your Rex
+configuration. A conversation started with `--yolo` comes back in `auto` mode.
+
+Neither works inside tmux or screen.
+
+The [Rex plugin](plugins/rex/README.md) adds split panes: `/pane` shows a process's output as it grows, and `/diff` what changed.
+
 ### Messages while pikachu works
 
 While pikachu works, there is a message box at the bottom of the terminal, also with `pikachu -a`:

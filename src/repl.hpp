@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <functional>
 #include <optional>
 #include <string>
@@ -18,6 +19,7 @@
 #include "mcp.hpp"
 #include "model_list.hpp"
 #include "session.hpp"
+#include "session_status.hpp"
 #include "term_ui.hpp"
 
 namespace ax {
@@ -50,6 +52,7 @@ void add_session_command(CommandInfo command);
 class Repl {
  public:
   Repl(Term& term, McpManager& mcp, Frontend& fe, std::unique_ptr<Agent> agent);
+  ~Repl();
 
   // Replaced by /resume, /fork and /handoff, so don't keep it.
   Agent& agent() { return *agent_; }
@@ -63,6 +66,14 @@ class Repl {
   std::function<void(Choices)> present_choices;
   // For commands that ask as they go, such as /model, /login and /team. Null if nobody can be asked.
   Dialog* dialog = nullptr;
+
+  // What the terminal is told about this session.
+  SessionStatus& status() { return status_; }
+  // Lets the terminal bring this session back, by running `program` with the open conversation.
+  void allow_resume(std::string program);
+  // Agent::run_user_turn() and run_woken_turn(), with the terminal told.
+  std::string run_user_turn(const std::string& input);
+  std::string run_woken_turn(const std::string& note);
 
   // Runs `input` if it's one of the commands, and returns true. `quit` is set for /exit.
   bool command(const std::string& input, bool& quit);
@@ -86,9 +97,14 @@ class Repl {
   void finish(const std::vector<std::string>& unsent);
 
  private:
+  bool run_command(const std::string& input, bool& quit);
+  std::string run_turn(const std::function<std::string()>& turn);
   bool history_command(const std::string& input);
   bool settings_command(const std::string& input);
   bool model_command(const std::string& input);
+  bool plugin_command(const std::string& input);
+  void answer_plugins();
+  void set_agent(std::unique_ptr<Agent> next);
   void switch_model(const std::string& provider, const std::string& model);
   // Carries what the user has set up over to a new agent, and the conversation too if it is handed off.
   void replace_agent(const Config& next, const Handoff* handoff = nullptr);
@@ -102,11 +118,13 @@ class Repl {
   Term& term_;
   McpManager& mcp_;
   Frontend* fe_;
+  std::mutex agent_mu_;  // held to change agent_, and by other threads to use it
   std::unique_ptr<Agent> agent_;
   std::vector<SessionInfo> shown_;  // the last list, for its numbers
   std::optional<ModelList> listed_;  // the last one, for /model's numbers
   std::chrono::steady_clock::time_point listed_at_;
   std::string message_;  // see take_message()
+  SessionStatus status_;
 };
 
 // The text interface: reads prompts and commands from the terminal until the user quits.

@@ -119,7 +119,11 @@ bool open_session(const Open& what, Config& cfg, std::unique_ptr<SessionLog>& lo
 }
 
 Repl::Repl(Term& term, McpManager& mcp, Frontend& fe, std::unique_ptr<Agent> agent)
-    : term_(term), mcp_(mcp), fe_(&fe), agent_(std::move(agent)) {}
+    : term_(term), mcp_(mcp), fe_(&fe), agent_(std::move(agent)) {
+  answer_plugins();
+}
+
+Repl::~Repl() { mcp_.serve_plugins({}); }
 
 void Repl::set_frontend(Frontend& fe) {
   fe_ = &fe;
@@ -177,7 +181,7 @@ void Repl::continue_with(const Open& next) {
   if (!agent_->attachments().empty()) warn("the chats you attached weren't sent; attach them again here");
   const Usage used = agent_->totals();
   agent_->clear();  // stops its processes and closes its file
-  agent_ = std::make_unique<Agent>(next_cfg, fe_, &mcp_, &g_cancel);
+  set_agent(std::make_unique<Agent>(next_cfg, fe_, &mcp_, &g_cancel));
   agent_->add_usage(used);
   const std::string next_title = next_saved.title;
   agent_->resume(std::move(next_log), std::move(next_saved), next.fork);
@@ -304,7 +308,40 @@ bool Repl::history_command(const std::string& input) {
   return true;
 }
 
+void Repl::allow_resume(std::string program) {
+  status_.set_resume([this, program = std::move(program)]() -> ResumeCommand {
+    const std::string id = agent_->session_id();
+    if (id.empty()) return {};
+    // Always these words: Rex only runs a command that has the form its rule gives (README.md, "In Rex"), and adds
+    // the options pikachu was started with itself. Never yolo, since nobody asks for what the terminal starts.
+    const ApprovalMode mode = agent_->config().approvals;
+    return {{program, "--session", id, "--approvals", approval_mode_name(mode == ApprovalMode::Yolo ? ApprovalMode::Auto : mode)},
+            agent_->config().cwd};
+  });
+}
+
+std::string Repl::run_turn(const std::function<std::string()>& turn) {
+  status_.turn_started();
+  const std::string stop = turn();
+  status_.turn_ended(stop, agent_->last_reply());
+  return stop;
+}
+
+std::string Repl::run_user_turn(const std::string& input) {
+  return run_turn([&] { return agent_->run_user_turn(input); });
+}
+
+std::string Repl::run_woken_turn(const std::string& note) {
+  return run_turn([&] { return agent_->run_woken_turn(note); });
+}
+
 bool Repl::command(const std::string& input, bool& quit) {
+  const bool ran = run_command(input, quit);
+  if (ran && !quit) status_.saved();  // it may have opened another conversation
+  return ran;
+}
+
+bool Repl::run_command(const std::string& input, bool& quit) {
   quit = false;
   if (input == "/exit" || input == "/quit") return quit = true;
   WakeHub* hub = agent_->wakes();
@@ -368,11 +405,7 @@ bool Repl::command(const std::string& input, bool& quit) {
               fmt_tokens(agent_->context_tokens()) + "\n");
     return true;
   }
-  if (const auto& plugins = agent_->config().plugins)
-    if (std::string prompt = plugins->expand(input); !prompt.empty()) {
-      message_ = std::move(prompt);
-      return true;
-    }
+  if (plugin_command(input)) return true;
   return false;
 }
 
@@ -393,7 +426,7 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
       repl.command(selected, quit);
     }
   };
-  TerminalDialog dialog(term);
+  TerminalDialog dialog(term, &repl.status());
   if (can_ask_user()) repl.dialog = &dialog;
   if (const std::string setup = repl.setup_command(); !setup.empty()) {
     bool quit = false;
@@ -406,6 +439,7 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
   Updater updater;
   std::string told;
   if (can_ask_user()) updater.check();
+  repl.status().waiting();
   for (;;) {
     print_update_notice(updater.state(), told, term);
     // Looked up each time: /resume, /fork and /handoff replace the agent, and its rules with it.
@@ -440,7 +474,7 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
                                  (note.find('\n') == std::string::npos ? "" : " (and more)") + "\n");
       hub->woke();
       composer.open();
-      const std::string stop = repl.agent().run_woken_turn(note);
+      const std::string stop = repl.run_woken_turn(note);
       composer.close();
       if (stop != "end_turn") composer.stopped();
       term.out("\n");
@@ -476,7 +510,7 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
     }
     fe.turn_started();
     composer.open();
-    const std::string stop = repl.agent().run_user_turn(input);
+    const std::string stop = repl.run_user_turn(input);
     composer.close();
     if (stop != "end_turn") composer.stopped();
     term.out("\n");
@@ -486,6 +520,7 @@ void run_text(Repl& repl, TerminalFrontend& fe) {
   fe.set_composer(nullptr);
   repl.present_choices = {};
   repl.dialog = nullptr;
+  repl.status().closed();
   repl.finish(unsent);
 }
 

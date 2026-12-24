@@ -76,6 +76,8 @@ class Bridge : public Frontend, public Backend, public Dialog {
                    std::string& feedback) override;
   void tool_end(const std::string& id, const std::string& name, const json::Value& input, const ToolResult& result) override;
   std::vector<std::string> take_messages() override;
+  void task_start(const std::string& id, const std::string& title) override;
+  void task_end(const std::string& id) override;
   void notice(Level level, const std::string& message) override;
   void files_changed(size_t files) override;
   void turn_end(const TurnStats& stats) override;

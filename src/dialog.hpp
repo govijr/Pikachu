@@ -10,6 +10,8 @@
 
 namespace ax {
 
+class SessionStatus;
+
 struct Question {
   std::string title, subtitle;
   std::string placeholder;  // shown while nothing is typed
@@ -31,13 +33,14 @@ class Dialog {
 
 class TerminalDialog : public Dialog {
  public:
-  explicit TerminalDialog(Term& term) : term_(term) {}
+  explicit TerminalDialog(Term& term, SessionStatus* status = nullptr) : term_(term), status_(status) {}
   std::optional<std::string> pick(Choices choices) override;
   std::optional<std::string> ask(const Question& question) override;
   void busy(const std::string& title, const std::string& detail) override;
 
  private:
   Term& term_;
+  SessionStatus* status_;  // told that the user is being asked
 };
 
 // Without spaces and newlines around it.

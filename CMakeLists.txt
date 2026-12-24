@@ -73,6 +73,8 @@ add_library(axcore STATIC
   src/compaction.cpp
   src/calls.cpp
   src/term_ui.cpp
+  src/terminal_host.cpp
+  src/session_status.cpp
   src/display_path.cpp
   src/composer.cpp
   src/undo.cpp
@@ -112,6 +114,7 @@ add_library(axcore STATIC
   src/repl.cpp
   src/repl_settings.cpp
   src/repl_models.cpp
+  src/repl_plugins.cpp
   src/repl_handoff.cpp
   src/handoff.cpp
   src/choices.cpp
@@ -243,6 +246,9 @@ if(PIKACHU_HAS_PIXEL_UI)
   target_link_libraries(ui_tests PRIVATE pikachuui)
   add_test(NAME ui COMMAND ui_tests)
 endif()
+add_executable(terminal_host_tests tests/test_terminal_host.cpp)
+target_link_libraries(terminal_host_tests PRIVATE axcore)
+add_test(NAME terminal_host COMMAND terminal_host_tests)
 add_executable(live_tests tests/test_live.cpp)
 target_link_libraries(live_tests PRIVATE axcore)
 add_test(NAME live COMMAND live_tests)
@@ -310,6 +316,9 @@ if(Python3_FOUND)
     add_test(NAME pixel COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/pixel_test.py $<TARGET_FILE:pikachu>)
     set_tests_properties(pixel PROPERTIES TIMEOUT 120)
   endif()
+  add_test(NAME status COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/status_test.py $<TARGET_FILE:pikachu>
+    $<$<BOOL:${PIKACHU_HAS_PIXEL_UI}>:--pixel>)
+  set_tests_properties(status PROPERTIES TIMEOUT 120)
   add_test(NAME live_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/live_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(live_integration PROPERTIES TIMEOUT 120)
   add_test(NAME update_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/update_test.py $<TARGET_FILE:pikachu>
@@ -317,6 +326,9 @@ if(Python3_FOUND)
   set_tests_properties(update_integration PROPERTIES TIMEOUT 120)
   add_test(NAME team_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/team_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(team_integration PROPERTIES TIMEOUT 180)
+  add_test(NAME rex_plugin COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/rex_plugin_test.py $<TARGET_FILE:pikachu>
+    $<$<BOOL:${PIKACHU_HAS_PIXEL_UI}>:--pixel>)
+  set_tests_properties(rex_plugin PROPERTIES TIMEOUT 120)
   add_test(NAME plugins_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/plugin_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(plugins_integration PROPERTIES TIMEOUT 120)
   add_test(NAME hooks_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/hook_test.py $<TARGET_FILE:pikachu>)

@@ -37,6 +37,8 @@ class View : public axtui::App, public Screen {
   // Runs `f` on the interface's thread. Can be called from any thread, such as the agent's.
   void post(std::function<void(Screen&)> f);
   void post_text(std::string_view delta);
+  // Sends the terminal a sequence that draws nothing, between frames. From any thread.
+  void report(const std::string& sequence);
 
   void user(const std::string& text) override;
   void command_start(const std::string& text) override;

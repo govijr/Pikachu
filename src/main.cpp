@@ -150,6 +150,7 @@ void usage() {
       "                                   (default: a desktop notification, or a bell), bell or off\n"
       "  PIKACHU_UI                            pixel: try the pixel interface in any terminal (it's tried in Rex,\n"
       "                                   Ghostty, kitty and WezTerm); plain: never use it\n"
+      "  PIKACHU_STATUS                        on or off: tell the terminal what pikachu is doing (default: in Rex)\n"
       "  PIKACHU_UPDATE_CHECK                  off: don't look for new versions when a session starts\n"
       "  PIKACHU_FONT                          the pixel interface's monospaced font\n"
       "  PIKACHU_PASS_KEYS                     the API keys above that commands and MCP servers may have, such\n"
@@ -214,6 +215,7 @@ int main(int argc, char** argv) {
   // Run by commands, so it's kept apart from everything else pikachu does.
   if (argc > 2 && std::string(argv[1]) == "mcp" && std::string(argv[2]) == "call") return ax::run_mcp_call(argc - 3, argv + 3);
 
+  const std::string resume_token = ax::take_resume_token();
   if (argc > 1 && std::string(argv[1]) == "--relay-protocol") return std::printf("%d\n", ax::kRelayProtocol), 0;
   if (argc == 3 && std::string(argv[1]) == "--relay-bridge") return ax::run_relay_bridge(argv[2]);
   if (argc > 1 && std::string(argv[1]) == "ssh") return ax::run_ssh({argv + 2, argv + argc});
@@ -631,8 +633,11 @@ int main(int argc, char** argv) {
 
   ax::stop_processes_on({SIGTERM, SIGHUP});
   load_plugins();
-  if (cfg.plugins)
+  if (cfg.plugins) {
+    std::string rest;
+    if (!interactive && cfg.plugins->answered(prompt, rest)) return fail("a command that a plugin answers needs an interactive session");
     if (std::string text = cfg.plugins->expand(prompt); !text.empty()) prompt = std::move(text);
+  }
   ax::McpManager mcp;
   mcp.start(use_mcp ? mcp_servers(cfg.cwd, term, tty_in, cfg.plugins.get()) : ax::hook_servers(cfg.plugins.get()), cfg.cwd);  // connects while you type
   cfg.hooks = ax::connect_hooks(cfg.plugins.get(), mcp);
@@ -644,6 +649,9 @@ int main(int argc, char** argv) {
   const std::string title = saved.title;
   if (resuming) agent->resume(std::move(log), std::move(saved), what.fork);
   ax::Repl repl(term, mcp, fe, std::move(agent));
+  if (isatty(STDOUT_FILENO))
+    repl.status().set_host(ax::make_terminal_host(env, resume_token, [&](const std::string& s) { term.report(s); }));
+  fe.set_status(&repl.status());
   repl.set_message(first);
   auto attach_all = [&] {
     for (const auto& ref : references)
@@ -653,12 +661,13 @@ int main(int argc, char** argv) {
   int rc = 0;
   if (!prompt.empty()) {
     attach_all();
-    rc = ax::exit_code(repl.agent().run_user_turn(prompt));
+    rc = ax::exit_code(repl.run_user_turn(prompt));
     auto& processes = repl.agent().processes();
     if (rc != 130)  // the task may be a server to leave running, but Ctrl-C stops everything
       for (const auto& line : processes.leave_running()) term.styled(ax::ansi::yellow, "left running: " + ax::visible(line) + "\n");
     if (!processes.list().empty()) term.styled(ax::ansi::yellow, "stopping these processes, because pikachu is exiting\n");
   } else {
+    repl.allow_resume(ax::program_to_resume(argv[0], cfg.cwd));
     auto start = [&](bool banner) {
       if (banner) repl.print_start();
       if (resuming) repl.print_continuing(title, what.fork ? what.id : "");

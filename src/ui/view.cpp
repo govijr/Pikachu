@@ -76,6 +76,12 @@ void View::post_text(std::string_view delta) {
   if (first) wake();
 }
 
+void View::report(const std::string& sequence) {
+  post([this, sequence](Screen&) {
+    if (term_) term_->write(sequence);
+  });
+}
+
 void View::post(std::function<void(Screen&)> f) {
   {
     std::lock_guard<std::mutex> g(mu_);

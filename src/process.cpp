@@ -68,6 +68,7 @@ void Processes::read_output(std::shared_ptr<Proc> p) {
   // Under the lock: nothing may signal this pid once it is free for reuse.
   while (waitpid(p->pid, nullptr, exited ? 0 : WNOHANG) < 0 && errno == EINTR) {}
   p->ended = true;
+  if (p->watched) p->write_end();
   p->cv.notify_all();
 }
 
@@ -140,6 +141,27 @@ std::shared_ptr<Processes::Proc> Processes::find(int id) const {
   return nullptr;
 }
 
+std::vector<Processes::View> Processes::views() {
+  std::vector<std::shared_ptr<Proc>> found;
+  {
+    std::lock_guard<std::mutex> g(mu_);
+    for (const Ended& e : ended_) found.push_back(e.proc);
+    found.insert(found.end(), procs_.begin(), procs_.end());
+  }
+  std::vector<View> out;
+  for (const auto& p : found) {
+    std::lock_guard<std::mutex> g(p->mu);
+    if (!p->background) continue;
+    std::string log = p->log_path(".log");
+    if (!log.empty() && access(log.c_str(), R_OK) != 0) log.clear();
+    if (p->ended && !p->watched && !log.empty()) p->write_end();
+    p->watched = true;
+    out.push_back({p->id, !p->ended, short_command(p->command), p->status(), log});
+  }
+  std::sort(out.begin(), out.end(), [](const View& a, const View& b) { return a.id < b.id; });
+  return out;
+}
+
 void Processes::retire(const std::shared_ptr<Proc>& p) {
   if (p->reader.joinable()) p->reader.join();
   std::string summary;
@@ -158,7 +180,7 @@ void Processes::retire(const std::shared_ptr<Proc>& p) {
   if (summary.empty() && !p->log_started) return;
   ended_.push_back({p->id, std::move(summary), p});
   if (ended_.size() > kMaxEnded) {
-    for (const char* suffix : {".log", "-recent.log"})
+    for (const char* suffix : {".log", "-recent.log", ".log.end"})
       if (const std::string path = ended_.front().proc->log_path(suffix); !path.empty()) unlink(path.c_str());
     ended_.pop_front();
   }

@@ -217,11 +217,14 @@ std::optional<std::string> Bridge::wait_for_reply(std::function<void(Screen&)> s
 }
 
 std::optional<std::string> Bridge::pick(Choices choices) {
+  const SessionStatus::Asking asking(&repl_.status(), ProgramStatus::Kind::Question, choices.title);
   choices.replies = true;
   return wait_for_reply([choices = std::move(choices)](Screen& s) mutable { s.choose(std::move(choices)); });
 }
 
 std::optional<std::string> Bridge::ask(const Question& question) {
+  const SessionStatus::Asking asking(&repl_.status(), question.secret ? ProgramStatus::Kind::Auth : ProgramStatus::Kind::Question,
+                                     question.title);
   return wait_for_reply([question](Screen& s) { s.ask(question); });
 }
 
@@ -242,6 +245,7 @@ void Bridge::typing() {
 
 void Bridge::work() {
   if (first_) first_();
+  repl_.status().waiting();
   flush();
   post([](Screen& s) { s.status(); });
   if (const std::string setup = repl_.setup_command(); !setup.empty()) handle(setup);
@@ -268,7 +272,7 @@ void Bridge::work() {
       const std::string what = first_line(note.substr(std::min<size_t>(2, note.size())));
       hub->woke();
       turn("↻ woken: " + what + (note.find('\n') == std::string::npos ? "" : " (and more)"),
-           [&] { return repl_.agent().run_woken_turn(note); });
+           [&] { return repl_.run_woken_turn(note); });
       continue;
     }
     wait(hub);
@@ -302,7 +306,7 @@ bool Bridge::next(std::string& out) {
 void Bridge::handle(const std::string& input) {
   if (!is_command(input)) {
     const std::string setup = repl_.setup_command();
-    if (setup.empty()) return turn(input, [&] { return repl_.agent().run_user_turn(input); });
+    if (setup.empty()) return turn(input, [&] { return repl_.run_user_turn(input); });
     post([input](Screen& s) {
       s.note({{"not sent: connect a provider and choose a model first", Tone::Warn}});
       s.draft(input);
@@ -336,7 +340,7 @@ void Bridge::handle(const std::string& input) {
     if (quit) s.quit();
   });
   if (const std::string message = repl_.take_message(); !message.empty() && !quit)
-    turn(message, [&] { return repl_.agent().run_user_turn(message); });
+    turn(message, [&] { return repl_.run_user_turn(message); });
 }
 
 void Bridge::turn(const std::string& shown, const std::function<std::string()>& run) {
@@ -383,6 +387,9 @@ ToolCall Bridge::describe(const std::string& id, const std::string& name, const 
   return call;
 }
 
+void Bridge::task_start(const std::string& id, const std::string& title) { repl_.status().task_started(id, title); }
+
+void Bridge::task_end(const std::string& id) { repl_.status().task_ended(id); }
 void Bridge::thinking_delta(std::string_view text) {
   post([t = std::string(text)](Screen& s) { s.thinking(t); });
 }
@@ -417,6 +424,7 @@ void Bridge::tool_output(const std::string& id, std::string_view text) {
 }
 
 void Bridge::block_start(const std::string& type) {
+  repl_.status().saved();  // a new conversation has been saved by now
   if (type == "compaction") post([](Screen& s) { s.note({{"compacting the conversation…", Tone::Faint}}); });
 }
 
@@ -437,6 +445,7 @@ void Bridge::reply_discarded() {
 
 void Bridge::tool_start(const std::string& id, const std::string& name, const json::Value& input) {
   started_[id] = std::chrono::steady_clock::now();
+  repl_.status().tool_started(name, input);
   post([call = describe(id, name, input)](Screen& s) { s.tool_start(call); });
 }
 
@@ -450,6 +459,7 @@ Frontend::Approval Bridge::approve(const std::string& id, const std::string& nam
     if (name == "bash" && input["command"].as_str().find('\n') == std::string::npos) details.clear();
   }
   if (!about.empty()) details.insert(details.begin(), {'~', about});
+  const SessionStatus::Asking asking(&repl_.status(), name, input, about);
   std::unique_lock<std::mutex> lk(ask_mu_);
   answered_ = false;
   post([id, always = always_label(name, input, cwd_), details](Screen& s) { s.approve(id, always, details); });
