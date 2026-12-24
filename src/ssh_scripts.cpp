@@ -97,7 +97,7 @@ trap : INT
 
   std::string out = "set -e\numask 077\nmkdir -p " + shell_quote(run.dir + "/.pikachu") + "\n";
   out += save(run.dir + "/run", script);
-  out += save(run.dir + "/.pikachu/AGENTS.md", kNotes);
+  out += save(run.dir + "/.pikachu/AGENTS.md", kNotes + ("\nThe temporary folder is " + run.dir + ". No other folder is deleted.\n"));
   if (!run.models.empty()) out += save(run.dir + "/.pikachu/models.json", run.models);
   return out + "printf 'pikachu-relay:'\n" + shell_quote(run.dir + "/pikachu") + " --relay-protocol </dev/null\n";
 }

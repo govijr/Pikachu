@@ -30,6 +30,7 @@
 #include "plugins.hpp"
 #include "process.hpp"
 #include "relay.hpp"
+#include "relay_tunnel.hpp"
 #include "repl.hpp"
 #include "session.hpp"
 #include "ssh.hpp"
@@ -214,6 +215,7 @@ int main(int argc, char** argv) {
   if (argc > 2 && std::string(argv[1]) == "mcp" && std::string(argv[2]) == "call") return ax::run_mcp_call(argc - 3, argv + 3);
 
   if (argc > 1 && std::string(argv[1]) == "--relay-protocol") return std::printf("%d\n", ax::kRelayProtocol), 0;
+  if (argc == 3 && std::string(argv[1]) == "--relay-bridge") return ax::run_relay_bridge(argv[2]);
   if (argc > 1 && std::string(argv[1]) == "ssh") return ax::run_ssh({argv + 2, argv + argc});
 
   ax::Config cfg;

@@ -24,6 +24,7 @@ add_library(axcore STATIC
   src/tools.cpp
   src/web.cpp
   src/relay.cpp
+  src/relay_tunnel.cpp
   src/ssh.cpp
   src/ssh_scripts.cpp
   src/media.cpp

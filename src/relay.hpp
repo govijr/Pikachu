@@ -1,5 +1,5 @@
 // How `pikachu ssh` keeps API keys off the server. The pikachu on the server sends its requests, without credentials,
-// to a socket that ssh forwards to the user's computer. The relay there adds the credentials and passes them on. It
+// to a socket that leads to the user's computer (relay_tunnel.hpp). The relay there adds the credentials and passes them on. It
 // accepts nothing else: only requests to the chosen provider's model address, its model list, and web search.
 #pragma once
 
@@ -18,7 +18,7 @@ struct Config;
 inline constexpr std::string_view kRelayOrigin = "http://pikachu.relay";
 // Which version of this arrangement a pikachu speaks: `pikachu --relay-protocol` prints it.
 inline constexpr int kRelayProtocol = 1;
-// The forwarded socket ($PIKACHU_RELAY), or "" if this isn't the server's side of `pikachu ssh`.
+// The socket ($PIKACHU_RELAY), or "" if this isn't the server's side of `pikachu ssh`.
 const std::string& relay_socket();
 inline bool relayed() { return !relay_socket().empty(); }
 // The only provider there is on the server's side ($PIKACHU_RELAY_PROVIDER).

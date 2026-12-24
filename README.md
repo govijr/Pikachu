@@ -546,7 +546,7 @@ connection to make model requests while the session is open, so it passes on at 
 - `--dir <folder>` chooses where to work, `-p`, `-m` and `-e` the model, and `-i`, `-J`, `-o` and `--port` go to `ssh`.
 - Commands can't be given a password, so use a user that is root or may use `sudo -n`, or run the last step yourself.
 - The conversation isn't kept, and `/undo` isn't available. Pikachu is told to copy a configuration file before editing it.
-- The server's sshd must allow Unix socket forwarding (`AllowStreamLocalForwarding`, which is on by default).
+- It works where sshd forbids port and socket forwarding, as many managed servers do.
 - Without a terminal, the prompt runs once, and anything that needs approval is refused.
 
 ### Browser and computer use
@@ -718,7 +718,7 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/login_env.cpp` | Loads the login shell's environment for `pikachu acp` |
 | `src/process.cpp` | `bash` and `process`: long-running commands, terminals, saved output |
 | `src/ssh.cpp`, `src/ssh_scripts.cpp` | `pikachu ssh`: the connection, and the scripts that run on the server |
-| `src/relay.cpp` | Passes on a server's model requests, adding the credentials here |
+| `src/relay.cpp`, `src/relay_tunnel.cpp` | Pass on a server's model requests, adding the credentials here |
 | `src/web.cpp` | `web_search` and `web_fetch`, and the search service behind them |
 | `src/tools.cpp`, `src/discovery.cpp` | Local tools, workspace search, outlines and symbol reads |
 | `src/patch.cpp` | `apply_patch`: parses Codex-format patches, finds their lines, applies all files or none |

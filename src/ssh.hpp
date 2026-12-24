@@ -1,6 +1,6 @@
 // `pikachu ssh [user@]host [prompt]`: runs pikachu on a server, for as long as the session lasts. The user's own ssh
 // makes one connection. Over it go a static Linux pikachu, into a temporary folder that is deleted afterwards, and the
-// socket through which it reaches the model (see relay.hpp). No key is sent, and nothing is installed.
+// requests with which it reaches the model (see relay.hpp). No key is sent, and nothing is installed.
 #pragma once
 
 #include <string>

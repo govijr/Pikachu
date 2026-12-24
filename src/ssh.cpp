@@ -23,6 +23,7 @@
 #include "file_io.hpp"
 #include "provider.hpp"
 #include "relay.hpp"
+#include "relay_tunnel.hpp"
 #include "rpc.hpp"
 #include "run_process.hpp"
 #include "ssh_scripts.hpp"
@@ -149,8 +150,9 @@ class Connection {
     close(fd);
     return r;
   }
-  ProcResult forward(const std::string& there) const {
-    return command({"-O", "forward", "-R", there + ":" + relay_path()}, "", kStepTimeoutMs, &g_cancel);
+  // What starts the server's end of the tunnel.
+  std::vector<std::string> bridge(const std::string& dir) const {
+    return argv({"-T"}, dir + "/pikachu --relay-bridge " + dir + "/relay");
   }
   // Runs a command that uses this terminal.
   int session(const std::string& remote, bool terminal) const {
@@ -283,14 +285,15 @@ int run_session(const SshOptions& opt, const Config& cfg) {
 
   Relay relay(cfg, opt.max_requests);
   if (!relay.start(ssh.relay_path(), error)) return finish(fail(error));
-  if (r = ssh.forward(host.dir + "/relay"); !worked(r))
-    return finish(fail("the server doesn't allow the connection that keeps your key here (" + reason(r) +
-                       "). Its sshd_config needs AllowStreamLocalForwarding yes"));
+  RelayTunnel tunnel;
+  if (!tunnel.start(ssh.bridge(host.dir), ssh.relay_path(), error))
+    return finish(fail("couldn't connect the server to your model provider: " + error));
   if (g_cancel.load()) return finish(130);
 
   int status = ssh.session("/bin/sh " + host.dir + "/run", terminal);
   if (stop_signal == SIGTERM || stop_signal == SIGHUP) status = 128 + stop_signal;
   relay.stop();
+  tunnel.stop();
   if (relay.reached_limit())
     std::fprintf(stderr, "pikachu: the session used all of its %d requests\n", opt.max_requests);
   return finish(status);

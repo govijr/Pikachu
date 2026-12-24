@@ -198,9 +198,12 @@ with contextlib.ExitStack() as stack:
                 subprocess.run(["ssh", "-S", d / "ctl", "-O", "exit", "x"], capture_output=True)
                 shutil.rmtree(d, ignore_errors=True)
 
-    with server(tmp, "AllowStreamLocalForwarding no") as port:
-        code, out, err = run(port, "go")
-        check(code == 1 and "AllowStreamLocalForwarding" in err and not Model.seen and left() == before, "a server that forbids forwarding", out + err)
+    with server(tmp, "DisableForwarding yes") as port:
+        # Larger than any buffer on the way.
+        code, out, err = run(port, "go", script=[["true"], "x" * 3_000_000])
+        check(code == 0 and "x" * 3_000_000 in out.replace("\n", "") and left() == before, "a server that forbids forwarding, and a large reply", out[-300:] + err)
+        code, out, err = run(port, "y" * 100_000, script=["ok"])
+        check(code == 0 and "y" * 100_000 in json.dumps(Model.seen[0][1]), "a large request", out[-300:] + err)
 
     code, out, err = run(1, "go")
     check(code == 1 and "couldn't connect" in err and left() == before, "a server that can't be reached", out + err)
