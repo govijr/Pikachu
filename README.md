@@ -2,7 +2,7 @@
 
 # PIKACHU
 
-**The coding agent that fits in 2.4 MB.**
+**The coding agent that fits in 2.5 MB.**
 
 Bring any model. Undo its file changes. Spend fewer tokens getting there.
 
@@ -18,11 +18,11 @@ brew install govijr/tap/pikachu
 
 | | Pikachu | Claude Code | Codex |
 |---|---|---|---|
-| Binary on disk | **2.4 MB** | 310 MB | 294 MB |
+| Binary on disk | **2.5 MB** | 310 MB | 294 MB |
 | Memory at idle | **11 MB** | 149 MB | 77 MB |
 | First screen output | **8 ms** | 60 ms | 333 ms |
 
-<sub>Pikachu built from source on December 24, 2026 (after 0.2.5), Claude Code 2.1.340 and Codex 0.178.0 on an Apple M4 Pro. [How it was measured](benchmarks/launch-numbers.md)</sub>
+<sub>Pikachu's size is that of 1.0.1. Memory and first output were measured on a build from December 24, 2026 (after 0.2.5), with Claude Code 2.1.340 and Codex 0.178.0 on an Apple M4 Pro. [How it was measured](benchmarks/launch-numbers.md)</sub>
 
 Pikachu is a coding agent for your terminal, written in C++20. Use an API key, your ChatGPT plan or a local model, or have it drive Claude Code, Codex and other agents over ACP.
 
@@ -34,7 +34,7 @@ Pikachu is a coding agent for your terminal, written in C++20. Use an API key, y
 - **Searches the web.** Looks up current docs and errors through Exa, with no key needed to start.
 - **Fixes servers.** `pikachu ssh user@server "why is nginx down?"` works there for one session, then removes itself. Your keys stay on your computer.
 - **Connects to your tools.** Use MCP servers, drive other agents over ACP, or run Pikachu itself as an ACP agent.
-- **Stays small.** Packaged for Apple Silicon, it is 2.4 MB, including the pixel interface and QuickJS. See [numbers](#numbers-apple-silicon-release-build) for details.
+- **Stays small.** Packaged for Apple Silicon, it is 2.5 MB, including the pixel interface and QuickJS. See [numbers](#numbers-apple-silicon-release-build) for details.
 
 ## Quick start
 
@@ -701,7 +701,7 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 
 ## Numbers (Apple Silicon, release build)
 
-Built from source on December 24, 2026 (after 0.2.5, with plugins and `pikachu ssh`) and packaged like a release, the macOS arm64 binary, with the pixel interface and QuickJS, is **2.4 MB** on disk and a 1.43 MB download. On an Apple M4 Pro it used 11.3 MB of memory (RSS) in an idle interactive session and showed its first output about 8 ms after launch. Size varies with build options and toolchain.
+The macOS arm64 binary of 1.0.1, with the pixel interface and QuickJS, is **2.5 MB** on disk and a 1.45 MB download. A build from December 24, 2026 (after 0.2.5, with plugins and `pikachu ssh`) used 11.3 MB of memory (RSS) in an idle interactive session on an Apple M4 Pro, and showed its first output about 8 ms after launch. Size varies with build options and toolchain.
 
 The [launch benchmark](benchmarks/launch-numbers.md) has the method and the comparison with other agents. Those figures are measurements of that build and machine, not guarantees for other workloads. Long-session peak memory was not measured there.
 
