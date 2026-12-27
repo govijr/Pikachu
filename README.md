@@ -22,7 +22,7 @@ brew install govijr/tap/pikachu
 | Memory at idle | **11 MB** | 149 MB | 77 MB |
 | First screen output | **8 ms** | 60 ms | 333 ms |
 
-<sub>Pikachu's size is that of 1.0.1. Memory and first output were measured on a build from December 24, 2026 (after 0.2.5), with Claude Code 2.1.340 and Codex 0.178.0 on an Apple M4 Pro. [How it was measured](benchmarks/launch-numbers.md)</sub>
+<sub>Pikachu's size is that of 1.1.0. Memory and first output were measured on a build from December 24, 2026 (after 0.2.5), with Claude Code 2.1.340 and Codex 0.178.0 on an Apple M4 Pro. [How it was measured](benchmarks/launch-numbers.md)</sub>
 
 Pikachu is a coding agent for your terminal, written in C++20. Use an API key, your ChatGPT plan or a local model, or have it drive Claude Code, Codex and other agents over ACP.
 
@@ -743,7 +743,7 @@ the model each one uses; `/team on` and `/team off` apply from the next conversa
 
 ## Numbers (Apple Silicon, release build)
 
-The macOS arm64 binary of 1.0.1, with the pixel interface and QuickJS, is **2.5 MB** on disk and a 1.45 MB download. A build from December 24, 2026 (after 0.2.5, with plugins and `pikachu ssh`) used 11.3 MB of memory (RSS) in an idle interactive session on an Apple M4 Pro, and showed its first output about 8 ms after launch. Size varies with build options and toolchain.
+The macOS arm64 binary of 1.1.0, with the pixel interface and QuickJS, is **2.5 MB** on disk and a 1.50 MB download. A build from December 24, 2026 (after 0.2.5, with plugins and `pikachu ssh`) used 11.3 MB of memory (RSS) in an idle interactive session on an Apple M4 Pro, and showed its first output about 8 ms after launch. Size varies with build options and toolchain.
 
 The [launch benchmark](benchmarks/launch-numbers.md) has the method and the comparison with other agents. Those figures are measurements of that build and machine, not guarantees for other workloads. Long-session peak memory was not measured there.
 
