@@ -2,6 +2,7 @@
 #include "image_context.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <stdexcept>
 
 #include "responses.hpp"
@@ -55,8 +56,11 @@ void append_message(const Value& message, const CompletionsRequest& req, Array& 
     if (text.empty() && calls.empty()) return;
     Value converted(Object{{"role", "assistant"}, {"content", text.empty() ? Value() : Value(text)}});
     if (!calls.empty()) converted.set("tool_calls", Value(std::move(calls)));
-    if (req.compat.reasoning_replay && message["model"].as_str() == req.model && !reasoning.empty())
-      converted.set("reasoning_content", reasoning);
+    if (req.compat.reasoning_replay && message["model"].as_str() == req.model && !reasoning.empty()) {
+      const std::string& came_in = message["reasoning_field"].as_str();
+      const std::string& asked = req.compat.reasoning_field;
+      converted.set(!asked.empty() ? asked : is_reasoning_field(came_in) ? came_in : kReasoningFields[0], reasoning);
+    }
     out.push_back(std::move(converted));
     return;
   }
@@ -90,6 +94,26 @@ void append_message(const Value& message, const CompletionsRequest& req, Array& 
 }
 
 }  // namespace
+
+bool is_reasoning_field(std::string_view name) {
+  return std::find(kReasoningFields.begin(), kReasoningFields.end(), name) != kReasoningFields.end();
+}
+
+bool refuses_reasoning(std::string_view error) {
+  auto name_at = [&](size_t i) {
+    return i < error.size() && (std::isalnum(static_cast<unsigned char>(error[i])) || error[i] == '_');
+  };
+  for (const std::string_view field : kReasoningFields) {
+    const bool plain_word = field.find('_') == std::string_view::npos;  // "reasoning" can be said of anything
+    for (size_t at = error.find(field); at != std::string_view::npos; at = error.find(field, at + 1)) {
+      const size_t end = at + field.size();
+      if ((at && name_at(at - 1)) || name_at(end)) continue;                  // reasoning_effort
+      if (end < error.size() && error[end] == '.' && name_at(end + 1)) continue;  // reasoning.effort
+      if (!plain_word || (at && std::string_view("'\"`.").find(error[at - 1]) != std::string_view::npos)) return true;
+    }
+  }
+  return false;
+}
 
 Value completions_body(const CompletionsRequest& req, const std::string& instructions,
                        const Value& tools, const Array& history, size_t count) {

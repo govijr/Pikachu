@@ -4,9 +4,11 @@ import http.server
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 from mock_http import serve
 
@@ -23,7 +25,7 @@ def completion(step):
     step = {"text": step} if isinstance(step, str) else step
     events = []
     if step.get("reasoning"):
-        events.append({"choices": [{"index": 0, "delta": {"reasoning_content": step["reasoning"]}}]})
+        events.append({"choices": [{"index": 0, "delta": {step.get("field", "reasoning_content"): step["reasoning"]}}]})
     if step.get("text"):
         events.append({"choices": [{"index": 0, "delta": {"content": step["text"]}}]})
     for index, (name, args) in enumerate(step.get("calls", [])):
@@ -175,8 +177,7 @@ def test_native_and_protocols(stack):
 def test_tools_and_keys(stack):
     f = Fixture(stack, [{"reasoning": "planning", "calls": [["read_file", {"path": "a.txt"}],
                        ["read_file", {"path": "missing.txt"}]]}, "finished"])
-    f.configure(requiresKey=True, apiKeyEnv="CUSTOM_TOKEN", headers={"X-Gateway-Key": "$GATEWAY_TOKEN"},
-                compat={"reasoningReplay": True})
+    f.configure(requiresKey=True, apiKeyEnv="CUSTOM_TOKEN", headers={"X-Gateway-Key": "$GATEWAY_TOKEN"})
     f.env.update(CUSTOM_TOKEN="fake-custom-secret", GATEWAY_TOKEN="fake-gateway-secret")
     (f.workspace / "a.txt").write_text("FILE CONTENTS")
     f.env["PIKACHU_USAGE_LOG"] = str(f.home / "usage.jsonl")
@@ -281,9 +282,87 @@ def test_configuration_and_models(stack):
           "anthropic-messages compat turns off caching, thinking and effort", out + str(body)[:200])
 
 
+def test_earlier_reasoning(stack):
+    read = {"calls": [["read_file", {"path": "a.txt"}]]}
+
+    def replayed(script, compat=None):
+        f = Fixture(stack, script)
+        f.configure(**({"compat": compat} if compat else {}))
+        (f.workspace / "a.txt").write_text("evidence")
+        code, out = f.run()
+        names = ("reasoning_content", "reasoning", "reasoning_text", "reasoning_field")
+        return code, out, f, [[{k: m[k] for k in names if k in m} for m in b["messages"] if m["role"] == "assistant"]
+                              for b in f.bodies]
+
+    code, out, f, sent = replayed([{"reasoning": "one", **read}, {"reasoning": "two", **read}, "done"])
+    check(code == 0 and sent[-1] == [{"reasoning_content": "one"}, {"reasoning_content": "two"}],
+          "a server nothing is known about gets the model's earlier reasoning back", out + str(sent))
+    first, last = (json.dumps(b["messages"]) for b in (f.bodies[1], f.bodies[2]))
+    check(last.startswith(first[:-1]), "and each request starts with all of the one before, so it can be cached")
+    ids = {(h.get("x-session-id"), h.get("x-session-affinity")) for h in f.headers}
+    check(len(ids) == 1 and all(next(iter(ids))), "every request names the conversation, for routers", str(ids))
+    code, out, f, sent = replayed([{"reasoning": "one", "field": "reasoning", **read}, "done"])
+    check(code == 0 and sent[-1] == [{"reasoning": "one"}], "reasoning goes back in the field it came in", out + str(sent))
+    code, out, f, sent = replayed([{"reasoning": "one", "field": "reasoning", **read}, "done"], {"reasoningField": "reasoning_content"})
+    check(code == 0 and sent[-1] == [{"reasoning_content": "one"}], "or the one models.json names", out + str(sent))
+    code, out, f, sent = replayed([{"reasoning": "one", **read}, "done"], {"reasoningReplay": False})
+    check(code == 0 and sent[-1] == [{}], "reasoningReplay false leaves it out", out + str(sent))
+
+    refusal = {"http": 400, "body": {"error": {"message": "'messages.2' : property 'reasoning_content' is unsupported"}}}
+    code, out, f, sent = replayed([{"reasoning": "one", **read}, refusal, {"reasoning": "two", **read}, "done"])
+    check(code == 0 and [len(s) and s[0] for s in sent] == [0, {"reasoning_content": "one"}, {}, {}] and
+          out.count("doesn't take a model's earlier reasoning back") == 1,
+          "a server that refuses it is asked again without it, once", out + str(sent))
+
+
+def test_output_by_model(stack):
+    def shown(model):
+        f = Fixture(stack, [{"calls": [["bash", {"command": "seq 1 3600"}]]}, "done"])
+        f.configure(models=[{"id": model}])
+        code, out = f.run("-y")
+        check(code == 0, "a long command ran", out)
+        return f.bodies[1]["messages"][3]["content"]
+
+    whole, cut = shown("vendor/GLM-5.3-Flash"), shown("vendor/unknown-1")
+    check("truncated" not in whole and "\n1800\n" in whole, "open models it knows are shown up to 20,000 characters", whole[-300:])
+    check("characters truncated" in cut and "\n1800\n" not in cut and len(cut) < 11000, "and others 10,000", cut[-300:])
+
+
+def test_several_images(stack):
+    def png(color):
+        chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0)) +
+                chunk(b"IDAT", zlib.compress((b"\0" + bytes(color) * 8) * 8)) + chunk(b"IEND", b""))
+
+    look = [{"calls": [["read_file", {"path": f"{name}.png"}]]} for name in ("a", "b", "c", "a")]
+    f = Fixture(stack, look + ["done"])
+    f.configure(models=[{"id": "coder", "images": True}])
+    for name, color in (("a", (255, 0, 0)), ("b", (0, 255, 0)), ("c", (0, 0, 255))):
+        (f.workspace / f"{name}.png").write_bytes(png(color))
+    code, out = f.run()
+    sent = [json.dumps(b["messages"]).count('"image_url": {') for b in f.bodies]
+    check(code == 0 and sent == [0, 1, 2, 3, 3], "a model that opens three images has all three, once each", f"{sent} {out}")
+    check("still shown above" in json.dumps(f.bodies[-1]["messages"]), "and hears that one it opens again is still there")
+
+
+def test_folding_by_price(stack):
+    def folded(price):
+        f = Fixture(stack, [{"calls": [["bash", {"command": f"seq 1 2000; echo end {i}"}]]} for i in range(10)] + ["done"])
+        f.configure(models=[{"id": "coder", "price": price}])
+        code, out = f.run("-y")
+        results = [m["content"] for m in f.bodies[-1]["messages"] if m["role"] == "tool"]
+        check(code == 0 and len(results) == 10, "ten commands ran", out)
+        return [r.startswith("[pikachu folded this older result") for r in results], out
+
+    marks, out = folded({"input": 0.15, "output": 0.5, "cachedInput": 0.03})
+    check(marks == [True] * 6 + [False] * 4 and "$" in out, "older results fold where re-reading them costs much", str(marks) + out)
+    marks, out = folded({"input": 0.13, "output": 0.59, "cachedInput": 0.002})
+    check(not any(marks), "and stay whole where re-reading them costs next to nothing", str(marks) + out)
+
+
 def test_resume_compaction_and_acp(stack):
     f = Fixture(stack, [{"text": "first", "reasoning": "private planning"}, "second", "third"])
-    f.configure(compat={"reasoningReplay": True}, models=[{"id": "coder", "maxTokens": 4096}, {"id": "other", "maxTokens": 2048}])
+    f.configure(models=[{"id": "coder", "maxTokens": 4096}, {"id": "other", "maxTokens": 2048}])
     code, out = f.run()
     check(code == 0, "a Chat Completions session is saved", out)
     code, out = f.run("-c")
@@ -347,6 +426,10 @@ def test_resume_compaction_and_acp(stack):
 with contextlib.ExitStack() as stack:
     test_native_and_protocols(stack)
     test_tools_and_keys(stack)
+    test_earlier_reasoning(stack)
+    test_several_images(stack)
+    test_folding_by_price(stack)
+    test_output_by_model(stack)
     test_failures_and_approvals(stack)
     test_configuration_and_models(stack)
     test_resume_compaction_and_acp(stack)

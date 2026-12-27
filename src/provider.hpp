@@ -13,12 +13,19 @@ namespace ax {
 
 struct Config;
 
+// $ per million tokens; an input price of 0 means unknown.
+struct ModelPrice {
+  double input = 0, output = 0;
+  double cached = -1;  // input read from the prompt cache; below 0 if unknown
+};
+
 struct ProviderModel {
   std::string id;
   int64_t context_window = 0;  // 0: use the built-in catalog, or learn from an API error
   int max_tokens = 0;         // 0: use Config's output limit
   bool reasoning = false;    // accepts reasoning_effort when the adapter enables it
   bool images = false;
+  ModelPrice price;
 };
 
 struct Provider {

@@ -46,6 +46,7 @@ class StreamAccumulator {
 
   std::vector<json::Value> blocks;
   json::Array items;  // Responses API: the output items, to send back as they are
+  std::string reasoning_field;  // Chat Completions: the field the reasoning came in, to send it back in
   std::map<size_t, std::string> input_errors;  // tool_use index -> parse error
   std::string stop_reason;
   Usage usage;

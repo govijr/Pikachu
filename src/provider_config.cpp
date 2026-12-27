@@ -8,6 +8,7 @@
 #include <fstream>
 #include <set>
 
+#include "completions.hpp"
 #include "relay.hpp"
 #include "tools.hpp"
 
@@ -73,11 +74,27 @@ bool url(const std::string& value) {
   return prefix && value.size() > prefix && value.find_first_of(" \t\r\n") == std::string::npos;
 }
 
+// {"input": 0.15, "output": 0.5, "cachedInput": 0.03}, in $ per million tokens.
+bool read_price(const Value& value, ModelPrice& price, const std::string& where, std::string& error) {
+  if (!fields(value, {"input", "output", "cachedInput"}, where, error)) return false;
+  auto amount = [&](const char* name, double& out) {
+    const Value* v = value.find(name);
+    if (!v) return true;
+    const double n = v->as_num(-1);
+    if (!v->is_number() || !std::isfinite(n) || n < 0) { error = where + "." + name + " must be a number of dollars, 0 or more"; return false; }
+    out = n;
+    return true;
+  };
+  if (!amount("input", price.input) || !amount("output", price.output) || !amount("cachedInput", price.cached)) return false;
+  if (price.input <= 0) { error = where + ".input must be above 0"; return false; }
+  return true;
+}
+
 bool read_models(Provider& p, const Value& value, const std::string& where, std::string& error) {
   if (!value.is_array() || value.items().empty()) { error = where + " must be a nonempty array"; return false; }
   std::set<std::string> ids;
   for (const Value& entry : value.items()) {
-    if (!fields(entry, {"id", "contextWindow", "maxTokens", "reasoning", "images"}, where, error)) return false;
+    if (!fields(entry, {"id", "contextWindow", "maxTokens", "reasoning", "images", "price"}, where, error)) return false;
     std::string id;
     if (!text(entry, "id", id, where, error)) return false;
     if (id.empty() || !ids.insert(id).second) { error = where + " needs nonempty, unique model ids"; return false; }
@@ -86,6 +103,7 @@ bool read_models(Provider& p, const Value& value, const std::string& where, std:
     if (!tokens(entry, "contextWindow", m.context_window, where, error) ||
         !tokens(entry, "maxTokens", m.max_tokens, where, error) || !flag(entry, "reasoning", m.reasoning, where, error) ||
         !flag(entry, "images", m.images, where, error)) return false;
+    if (const Value* price = entry.find("price"); price && !read_price(*price, m.price, where + ".price", error)) return false;
     if (m.context_window && m.max_tokens > m.context_window) {
       error = where + ": maxTokens exceeds contextWindow for " + id;
       return false;
@@ -109,12 +127,18 @@ bool read_compat(Provider& p, const Value& value, const std::string& where, std:
     error = where + " is only supported for openai-completions and anthropic-messages";
     return false;
   }
-  if (!fields(value, {"maxTokensField", "systemRole", "streamUsage", "reasoningEffort", "reasoningReplay"}, where, error)) return false;
+  if (!fields(value, {"maxTokensField", "systemRole", "streamUsage", "reasoningEffort", "reasoningReplay", "reasoningField"}, where, error))
+    return false;
   auto& c = p.completions;
   if (!text(value, "maxTokensField", c.max_tokens_field, where, error) ||
       !text(value, "systemRole", c.system_role, where, error) || !flag(value, "streamUsage", c.stream_usage, where, error) ||
       !flag(value, "reasoningEffort", c.reasoning_effort, where, error) ||
-      !flag(value, "reasoningReplay", c.reasoning_replay, where, error)) return false;
+      !flag(value, "reasoningReplay", c.reasoning_replay, where, error) ||
+      !text(value, "reasoningField", c.reasoning_field, where, error)) return false;
+  if (!c.reasoning_field.empty() && !is_reasoning_field(c.reasoning_field)) {
+    error = where + ": reasoningField must be reasoning_content, reasoning or reasoning_text";
+    return false;
+  }
   if ((c.max_tokens_field != "max_tokens" && c.max_tokens_field != "max_completion_tokens") ||
       (c.system_role != "system" && c.system_role != "developer")) {
     error = where + ": maxTokensField must be max_tokens or max_completion_tokens; systemRole must be system or developer";
@@ -228,15 +252,21 @@ Value describe_provider(const Provider& p) {
     Object entry{{"id", m.id}, {"reasoning", m.reasoning}, {"images", m.images}};
     if (m.context_window) entry.emplace_back("contextWindow", static_cast<double>(m.context_window));
     if (m.max_tokens) entry.emplace_back("maxTokens", m.max_tokens);
+    if (m.price.input > 0) {
+      Object price{{"input", m.price.input}, {"output", m.price.output}};
+      if (m.price.cached >= 0) price.emplace_back("cachedInput", m.price.cached);
+      entry.emplace_back("price", Value(std::move(price)));
+    }
     models.emplace_back(std::move(entry));
   }
   Object entry{{"name", p.label}, {"api", std::string(api_name(p.api))}, {"baseUrl", std::string(kRelayOrigin)},
                {"requiresKey", false}, {"models", Value(std::move(models))}};
   if (p.api == Api::OpenAICompletions) {
     const CompletionsOptions& c = p.completions;
-    entry.emplace_back("compat", Value(Object{{"maxTokensField", c.max_tokens_field}, {"systemRole", c.system_role},
-                                              {"streamUsage", c.stream_usage}, {"reasoningEffort", c.reasoning_effort},
-                                              {"reasoningReplay", c.reasoning_replay}}));
+    Object compat{{"maxTokensField", c.max_tokens_field}, {"systemRole", c.system_role}, {"streamUsage", c.stream_usage},
+                  {"reasoningEffort", c.reasoning_effort}, {"reasoningReplay", c.reasoning_replay}};
+    if (!c.reasoning_field.empty()) compat.emplace_back("reasoningField", c.reasoning_field);
+    entry.emplace_back("compat", Value(std::move(compat)));
   } else if (p.api == Api::AnthropicMessages) {
     const MessagesOptions& m = p.messages;
     entry.emplace_back("compat", Value(Object{{"cacheControl", m.cache_control}, {"thinking", m.thinking},

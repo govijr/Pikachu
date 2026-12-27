@@ -126,9 +126,8 @@ def test_search_robustness():
         (root / "busy.log").unlink(missing_ok=True)
     else:
         api = run([[["search", {"query": "needle"}]], "done"])
-    search = next(t for t in api.bodies[0]["tools"] if t["name"] == "search")
-    mode = search["input_schema"]["properties"]["mode"]["description"]
-    check(("regex" in mode) == bool(shutil.which("rg")), "regex mode is offered only where ripgrep runs")
+    api = run([[["more_tools", {"tool": "search"}]], "done"])
+    check(("regex (ripgrep)" in text(api.results()[0]["content"])) == bool(shutil.which("rg")), "regex mode is offered only where ripgrep runs")
 
 
 def test_delivery():
@@ -185,11 +184,12 @@ def test_edit_diagnostics():
     wrote, edited, patched = [text(r["content"]) for r in api.results()]
     check("Wrote 1 line (3 bytes)" in wrote and "Syntax check" not in wrote,
           "a write reports its line count, and a later write in the response does the check")
-    check("1 replacement at line 1; now 1 line" in edited and "Syntax check passed." in edited,
-          "an edit reports where it landed and that the file still parses")
+    check("(1 replacement; now 1 line)" in edited and "+    1\t{\"a\": 1}" in edited and "Syntax check passed." in edited,
+          "an edit shows the changed lines and says that the file still parses")
     check("p1.json (1 line)" in patched and "p2.json (3 lines)" in patched and
           "Syntax checks passed: p1.json p2.json" in patched, "a patch confirms each file")
-    check("chain them with exec" in json.dumps(api.bodies[0]), "the prompt says to chain known steps with exec")
+    check("chain them with exec" in json.dumps(run(["done"], "-m", "openai/gpt-x").bodies[0]) and
+          "chain them with exec" not in json.dumps(api.bodies[0]), "the prompt says to chain known steps with exec, to models that have it")
 
 
 def test_compaction_and_resume():

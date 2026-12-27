@@ -1,7 +1,8 @@
 #include "image_context.hpp"
 #include "digest.hpp"
 #include <algorithm>
-#include <set>
+#include <deque>
+#include <map>
 
 namespace ax {
 using namespace json;
@@ -17,42 +18,74 @@ Value replace_content(const Value& source, Array content) {
 }
 }
 
+// What stands in for an image that isn't sent.
+constexpr const char* kSameImage = "[The same image as an earlier one, which is still shown above.]";
+constexpr const char* kOldImage = "[An older image, left out to save room. Open it again if you still need it.]";
+constexpr size_t kMostBytes = 10000000;  // base64, of all the images in a request: one full-size MCP image fits
+
 ImageContext::ImageContext(const Array& history, size_t count) : history_(history) {
-  size_t remaining = 2, bytes = 10000000;  // combined base64 bytes, matching one full-size MCP image
-  std::set<std::string> seen;
-  for (size_t i = std::min(count, history.size()); i-- > 0;) {
-    const Value& msg = history[i];
-    if (msg["role"].as_str() != "user") continue;
-    std::set<const Value*> omit;
-    const auto& blocks = msg["content"].items();
-    for (auto b = blocks.rbegin(); b != blocks.rend(); ++b) {
-      if ((*b)["type"].as_str() != "tool_result") continue;
-      const auto& parts = (*b)["content"].items();
-      for (auto p = parts.rbegin(); p != parts.rend(); ++p) {
-        if ((*p)["type"].as_str() != "image") continue;
-        const auto& data = (*p)["source"]["data"].as_str();
-        const auto& url = (*p)["source"]["url"].as_str();
-        if (remaining && data.size() <= bytes && seen.insert(sha256(data.empty() ? url : data)).second) {
-          --remaining;
-          bytes -= data.size();
-        } else omit.insert(&*p);
+  count = std::min(count, history.size());
+  struct Shown {
+    const Value* part;
+    std::string digest;
+    size_t bytes;
+  };
+  std::deque<Shown> shown;
+  size_t bytes = 0;
+  std::map<const Value*, const char*> omitted;  // the image -> what is said instead
+  // From the start, so that what one request leaves out, the next one leaves out too and the start stays the same.
+  for (size_t i = 0; i < count; ++i) {
+    if (history[i]["role"].as_str() != "user") continue;
+    for (const Value& block : history[i]["content"].items()) {
+      if (block["type"].as_str() != "tool_result") continue;
+      for (const Value& part : block["content"].items()) {
+        if (part["type"].as_str() != "image") continue;
+        const auto& data = part["source"]["data"].as_str();
+        std::string digest = sha256(data.empty() ? part["source"]["url"].as_str() : data);
+        if (std::any_of(shown.begin(), shown.end(), [&](const Shown& s) { return s.digest == digest; })) {
+          omitted[&part] = kSameImage;
+          continue;
+        }
+        shown.push_back({&part, std::move(digest), data.size()});
+        bytes += data.size();
+        if (shown.size() <= kMostToolImages && bytes <= kMostBytes) continue;
+        while (shown.size() > 1 && (shown.size() > kToolImagesKept || bytes > kMostBytes / 2)) {
+          omitted[shown.front().part] = kOldImage;
+          bytes -= shown.front().bytes;
+          shown.pop_front();
+        }
+        if (bytes > kMostBytes) {  // the newest alone is too much
+          omitted[&part] = kOldImage;
+          shown.clear();
+          bytes = 0;
+        }
       }
     }
-    if (omit.empty()) continue;
+  }
+  if (omitted.empty()) return;
+  for (size_t i = 0; i < count; ++i) {
+    const Value& msg = history[i];
+    if (msg["role"].as_str() != "user") continue;
+    bool changed = false;
     Array projected;
-    for (const Value& block : blocks) {
+    for (const Value& block : msg["content"].items()) {
       if (block["type"].as_str() != "tool_result" || !block["content"].is_array()) {
         projected.push_back(block);
         continue;
       }
       Array parts;
       for (const Value& part : block["content"].items()) {
-        if (!omit.count(&part)) parts.push_back(part);
-        else parts.emplace_back(Object{{"type", "text"}, {"text", "[Earlier or duplicate tool image omitted. Request a fresh observation if needed.]"}});
+        const auto it = omitted.find(&part);
+        if (it == omitted.end()) {
+          parts.push_back(part);
+          continue;
+        }
+        changed = true;
+        parts.emplace_back(Object{{"type", "text"}, {"text", it->second}});
       }
       projected.push_back(replace_content(block, std::move(parts)));
     }
-    replacements_.emplace(i, replace_content(msg, std::move(projected)));
+    if (changed) replacements_.emplace(i, replace_content(msg, std::move(projected)));
   }
 }
 }

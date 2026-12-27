@@ -14,6 +14,7 @@
 #include "patch.hpp"
 #include "responses.hpp"
 #include "task_group.hpp"
+#include "tool_catalog.hpp"
 #include "tools.hpp"
 #include "workspace.hpp"
 

@@ -290,8 +290,12 @@ std::vector<DiffLine> approval_details(const std::string& name, const Value& inp
 
   std::vector<DiffLine> diff;
   if (name == "edit_file") {
-    if (input["replace_all"].as_bool(false)) out.push_back({'~', "(replaces every occurrence)"});
-    diff = line_diff(input["old_string"].as_str(), input["new_string"].as_str());
+    for (const Value& edit : input["edits"].items()) {
+      if (!diff.empty()) diff.push_back({'~', "…"});
+      if (edit["replace_all"].as_bool(false)) diff.push_back({'~', "(replaces every occurrence)"});
+      const auto lines = line_diff(edit["old_string"].as_str(), edit["new_string"].as_str());
+      diff.insert(diff.end(), lines.begin(), lines.end());
+    }
   } else {
     std::string old;
     const bool have_old = current_text(path, old);

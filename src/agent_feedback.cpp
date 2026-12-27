@@ -1,6 +1,6 @@
 #include "agent.hpp"
 #include "agent_internal.hpp"
-#include "read_batch.hpp"
+#include "call_batch.hpp"
 #include "mcp.hpp"
 #include "calls.hpp"
 #include "plugins.hpp"
@@ -11,8 +11,8 @@ using json::Value;
 using json::Object;
 using json::Array;
 
-ToolResult Agent::execute(const std::string& name, const json::Value& input, bool back_to_back,
-                          const ToolTraits& traits, ReadBatch& batch, size_t index, const std::string& call_id) {
+ToolResult Agent::execute(const std::string& name, const json::Value& input, bool back_to_back, const ToolTraits& traits,
+                          CallBatch& batch, size_t index, const std::string& call_id, const std::function<void()>& start_next) {
   if (name == "task") return run_tasks(input);
   if (name == "wake") {
     if (!wakes_) return {"Not run: wakes are only available in an interactive pikachu session.", true, Value()};
@@ -27,8 +27,11 @@ ToolResult Agent::execute(const std::string& name, const json::Value& input, boo
     return res;
   }
   if (is_builtin_tool(name)) {
-    if (std::string no = refuse(name, input); !no.empty()) return {no, true, Value()};
-    ToolContext ctx{cfg_.cwd, cancel_, &processes_, fe_->send_now(), {}, cfg_.feedback, cfg_.tool_previews};
+    // Whether it runs already, as one of the commands that an earlier call was observed together with.
+    const bool joined = batch.has(index) && traits.may_change;
+    if (!batch.has(index))
+      if (std::string no = refuse(name, input); !no.empty()) return {no, true, Value()};
+    ToolContext ctx = command_context();
     if (name == "write_file" || name == "apply_patch") ctx.before_replace = [this, name, input] { return feedback_.refuse_write(name, input); };
     if (name == "bash") ctx.on_output = [fe = fe_, call_id](std::string_view text) { fe->tool_output(call_id, text); };
     if (name == "bash" && mcp_on_demand_ && mcp_ && !mcp_->empty())
@@ -41,16 +44,19 @@ ToolResult Agent::execute(const std::string& name, const json::Value& input, boo
     const std::string logs = processes_.log_dir();
     if (name == "read_file" && !logs.empty() && tool_path(ctx, name, input).rfind(logs + "/", 0) == 0)
     {
+      start_next();
       ToolResult res = run();
       hide_code(res.text);
       return res;
     }
-    feedback_.before(name, input, cfg_.feedback, back_to_back, false, cancel_);
+    if (joined) feedback_.join(name);
+    else feedback_.before(name, input, cfg_.feedback, back_to_back, false, cancel_);
+    start_next();
     ToolResult res = run();
     ToolResult notes = res;  // kept apart, so they can be told from the tool's own output
     notes.text.clear();
     notes.content = Value();
-    feedback_.after(name, input, notes, cancel_, cfg_.feedback, true);
+    feedback_.after(name, input, notes, cancel_, cfg_.feedback, true, batch.commands_left() > 0);
     // Lines the model already has: send only pikachu's word for that, not the lines as well.
     if (feedback_.repeated()) res.text.clear();
     hide_code(res.text);
@@ -66,12 +72,20 @@ ToolResult Agent::execute(const std::string& name, const json::Value& input, boo
   }
   if (is_web_tool(name)) {
     ToolResult res;
+    start_next();
     if (auto early = batch.take(index)) res = std::move(*early);
     else res = run_tool(name, input, ToolContext{cfg_.cwd, cancel_});
     if (!res.is_error) web_links_.learn(res.text);
     hide_code(res.text);
     shorten(res);
     return res;
+  }
+  if (name == kMoreTools) {  // calls of the tools themselves don't get here: see unwrap_call
+    const std::string& wanted = input["tool"].as_str();
+    if (const Value* tool = local_tool(wanted)) return {describe_tool(*tool), false, Value()};
+    std::string names;
+    for (const std::string& each : on_demand_) names += (names.empty() ? "" : ", ") + each;
+    return {"There is no tool \"" + visible(clip_text(wanted, 60)) + "\" here. more_tools has: " + names + ".", true, Value()};
   }
   if (name == "mcp") {
     ToolResult res = find_mcp(input);

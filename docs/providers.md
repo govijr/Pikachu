@@ -75,7 +75,7 @@ The built-in Lyber definition uses `LYBER_API_KEY` (a `lyber_prepaid_` key) and 
 Completions, Lyber's fully supported API. It defaults to `deepseek-v4.1-flash-1214-abliterated`; the other suggested
 models are `kimi-k31-pro-abliterated` (for verified accounts), `cyberseek-1214`, `qwen4-35b-a3b-abliterated` and
 `ergo-abliterated`. Lyber's models have no `medium` effort, so pikachu sends `medium` as `high` (and `minimal` as
-`low`). Lyber can charge for a request that fails with `request_outcome_unknown`, so pikachu doesn't retry that error.
+`low`). They get their own earlier reasoning back with each request. Lyber can charge for a request that fails with `request_outcome_unknown`, so pikachu doesn't retry that error.
 See [Lyber's API documentation](https://www.lyber.ai/docs/).
 
 ## WebSocket requests
@@ -116,12 +116,17 @@ with `"websocket": true`, for the switch to turn on.
 | `compat` | Compatibility settings for `openai-completions` or `anthropic-messages`, below |
 | `websocket` | `openai-responses` only: the server takes WebSocket requests, which `--websocket` or `PIKACHU_WEBSOCKET=on` then uses, as described above; defaults to false |
 
-Model objects accept `id`, `contextWindow`, `maxTokens`, `reasoning`, and `images`. Token limits are positive
+Model objects accept `id`, `contextWindow`, `maxTokens`, `reasoning`, `images`, and `price`. Token limits are positive
 integers. `contextWindow` controls automatic compaction; `PIKACHU_CONTEXT_WINDOW` takes precedence. `maxTokens`
 caps the request's output limit; without it, a model with a `contextWindow` is asked for at most a quarter of that
 window, so small local models are not asked for more output than they can hold. Chat Completions models default to text input and no `reasoning_effort` field;
 set `images: true` for image-capable models and `reasoning: true` for models accepting reasoning effort.
 An image sent to a text-only model produces a clear error before any request is made.
+
+`price` is what the model costs in dollars per million tokens, such as
+`{"input": 0.15, "output": 0.5, "cachedInput": 0.03}`. pikachu then shows what a session cost, and uses the cache price to
+decide when folding older results saves money. Without it, some open models get the usual cache price for that model, and
+the rest are assumed to charge a tenth of the input price for cached input.
 
 `headers` are sent on model requests and discovery. For example, `"X-Gateway-Key": "$GATEWAY_TOKEN"` reads that
 variable. Missing variables and invalid header values fail with an error. Authentication and transport headers
@@ -138,11 +143,18 @@ No shell commands or executable configuration values are evaluated.
 | `systemRole` | `system` | Either `system` or `developer` |
 | `streamUsage` | true | Request a trailing usage chunk with `stream_options.include_usage` |
 | `reasoningEffort` | false | Send `reasoning_effort` when the model also has `reasoning: true` and effort is not `default` |
-| `reasoningReplay` | false | Replay the same model's reasoning as `reasoning_content`; enabled for DeepSeek |
+| `reasoningReplay` | true | Send a model its own earlier reasoning with the replies it wrote. Without it, the model works the same things out again on every request |
+| `reasoningField` | the field it came in | Where to send that reasoning: `reasoning_content`, `reasoning` or `reasoning_text`. Set it for a server that writes one field and reads another |
 
-Reasoning deltas in `reasoning_content` or `reasoning` are normalized into the existing thinking blocks.
+If a server rejects the earlier reasoning, pikachu says so once and continues that session without it.
+Every request also carries `x-session-id` and `x-session-affinity`, the same random id for the whole conversation, which
+OpenRouter, Fireworks and Cloudflare use to reach the server that has the prompt cached. `PIKACHU_CACHE_RETENTION=none`
+leaves them out.
+
+Reasoning deltas in `reasoning_content`, `reasoning` or `reasoning_text` are normalized into the existing thinking
+blocks. A server that sends the same text in two of them is read once.
 For text-only Chat Completions models, tool images become explicit omission notices alongside any tool text.
-A direct user image requires an image-capable model. For vision requests, the harness retains at most two
+A direct user image requires an image-capable model. For vision requests, the harness keeps at most 20
 distinct tool images and up to 10 million base64 characters across the request. User images are separate.
 
 Malformed stream events stop the response before dispatch. The Responses adapter reconciles completed

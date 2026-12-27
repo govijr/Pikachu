@@ -12,7 +12,9 @@
 #include "provider.hpp"
 #include "mcp.hpp"
 #include "mcp_catalog.hpp"
+#include "model_profile.hpp"
 #include "rpc.hpp"
+#include "tool_catalog.hpp"
 #include "tools.hpp"
 #include "undo.hpp"
 #include <cstdlib>
@@ -182,15 +184,22 @@ static void test_mcp_catalog() {
   json::Value input;
   auto wrapped = [&](const char* text) {
     json::Value v;
-    return json::try_parse(text, v) && unwrap_mcp("mcp", v, name, input);
+    return json::try_parse(text, v) && unwrap_call("mcp", v, name, input);
   };
   CHECK(wrapped(R"({"action":"call","tool":"mcp__a__b","input":{"x":1}})") && name == "mcp__a__b" && input["x"].as_num() == 1);
   for (const char* no : {R"({"action":"call","tool":"bash","input":{}})", R"({"action":"call","tool":"mcp","input":{}})",
                          R"({"action":"search","tool":"mcp__a__b","input":{}})", R"({"action":"call","tool":"mcp__a__b","input":[]})",
                          R"({"action":"call","tool":"mcp__a__b","input":"x"})", R"({"tool":"mcp__a__b"})", "[]", "1"})
     CHECK(!wrapped(no));
-  CHECK(!unwrap_mcp("bash", input, name, input));
+  CHECK(!unwrap_call("bash", input, name, input));
   CHECK(mcp_tool_definition().dump().size() < 1400 && !is_builtin_tool("mcp"));
+}
+
+// The edits of an edit_file call that makes one replacement.
+static json::Value one_edit(const std::string& from, const std::string& to, bool all = false) {
+  json::Object edit{{"old_string", from}, {"new_string", to}};
+  if (all) edit.emplace_back("replace_all", true);
+  return json::Value(json::Array{json::Value(std::move(edit))});
 }
 
 static void test_bash_rules() {
@@ -295,6 +304,11 @@ static void test_compaction_stream() {
   CHECK(!*model_info("vercel", "openai/gpt-6.2-sol").cache.long_value);
   CHECK(model_info("xai", "grok-4.7").cache.style == CacheInfo::Style::OpenAIKey);
   CHECK(model_info("opencode-go", "grok-4.7").cache.style == CacheInfo::Style::OpenCode);
+  CHECK(model_info("opencode-proxy", "grok-4.7").cache.style == CacheInfo::Style::OpenAIKey);  // somebody's own server
+  m = configured_model_info("deepseek", "deepseek-flash");
+  CHECK(m.cache.write == 1 && m.cache.short_ttl == 3600);  // caching costs nothing extra there
+  m = configured_model_info("lyber", "ergo-abliterated");
+  CHECK(m.price.input == 1.10 && m.price.output == 3.33 && std::abs(m.cache.read - 0.3) < 1e-9 && m.cache.input_price == 0);
 }
 
 static void write_text(const std::string& p, const std::string& s) { std::ofstream(p, std::ios::binary) << s; }
@@ -750,17 +764,17 @@ static void test_write_guard() {
     CHECK(!refuses());  // empty: nothing to lose
     write_text(dir + "/f.txt", "user\n");
     CHECK(refuses());  // never read
-    run("edit_file", {{"path", "f.txt"}, {"old_string", "user"}, {"new_string", "edited"}});
+    run("edit_file", {{"path", "f.txt"}, {"edits", one_edit("user", "edited")}});
     CHECK(refuses());  // an edit isn't a read
     run("read_file", {{"path", "f.txt"}});
     CHECK(!refuses());
-    run("edit_file", {{"path", "f.txt"}, {"old_string", "edited"}, {"new_string", "edited again"}});
+    run("edit_file", {{"path", "f.txt"}, {"edits", one_edit("edited", "edited again")}});
     CHECK(!refuses());  // only the model changed it
     write_text(dir + "/f.txt", "edited again\nUSER WORK\n");
     CHECK(refuses());
     run("bash", {{"command", "pwd"}});  // the change is reported here...
     CHECK(refuses());                   // ...and the file is still protected
-    run("edit_file", {{"path", "f.txt"}, {"old_string", "edited again"}, {"new_string", "x"}});
+    run("edit_file", {{"path", "f.txt"}, {"edits", one_edit("edited again", "x")}});
     CHECK(refuses());  // an edit doesn't unlock it either
     run("read_file", {{"path", "f.txt"}});
     run("bash", {{"command", "echo more >> f.txt"}});
@@ -814,7 +828,7 @@ static void test_partial_reads() {
 
   // An edit moves the lines, so a partial read before it no longer counts.
   run("read_file", {{"path", "f.txt"}, {"limit", 2000}});
-  run("edit_file", {{"path", "f.txt"}, {"old_string", "xxxxx\nxxxxx\n"}, {"new_string", "yy\n"}, {"replace_all", true}});
+  run("edit_file", {{"path", "f.txt"}, {"edits", one_edit("xxxxx\nxxxxx\n", "yy\n", true)}});
   run("read_file", {{"path", "f.txt"}, {"offset", 2001}});
   CHECK(!refusal().empty());
 
@@ -899,7 +913,7 @@ static void test_safe_writes() {
     const auto before = files();
     ToolResult r = limited("write_file", {{"path", "f.txt"}, {"content", std::string(1000, 'n')}});
     CHECK(r.is_error && r.text.find("write failed") == 0 && text(f) == old && files() == before);
-    r = limited("edit_file", {{"path", "f.txt"}, {"old_string", "old"}, {"new_string", std::string(1000, 'n')}});
+    r = limited("edit_file", {{"path", "f.txt"}, {"edits", one_edit("old", std::string(1000, 'n'))}});
     CHECK(r.is_error && text(f) == old && files() == before);
   }
   std::signal(SIGXFSZ, old_handler);
@@ -1151,7 +1165,7 @@ static void test_approval_details() {
   for (int i = 0; i < 500; ++i) big += std::to_string(i) + "\n";
   d = flat(approval_details("write_file", json::Value(json::Object{{"path", "n"}, {"content", big}}), dir));
   CHECK(d.find("~(new file)") != std::string::npos && d.find("+499\n") != std::string::npos && d.find("+250\n") != std::string::npos);
-  d = flat(approval_details("edit_file", json::Value(json::Object{{"path", "f"}, {"old_string", "5"}, {"new_string", "Y"}, {"replace_all", true}}), dir));
+  d = flat(approval_details("edit_file", json::Value(json::Object{{"path", "f"}, {"edits", one_edit("5", "Y", true)}}), dir));
   CHECK(d == "~" + dir + "/f\n~(replaces every occurrence)\n-5\n+Y\n");
   CHECK(flat(line_diff("a\na\n", "a\n")) == " a\n-a\n" && flat(line_diff("a\n", "a\n")) == "~(no changes)\n");
 
@@ -1305,7 +1319,7 @@ static void test_line_endings() {
   // Edits a file holding `data`; returns its new content, or "error: ..." (checking it is untouched).
   auto edit = [&](const std::string& data, const std::string& a, const std::string& b, bool all = false) {
     write_text(dir + "/f", data);
-    ToolResult r = run_tool("edit_file", json::Value(json::Object{{"path", "f"}, {"old_string", a}, {"new_string", b}, {"replace_all", all}}),
+    ToolResult r = run_tool("edit_file", json::Value(json::Object{{"path", "f"}, {"edits", one_edit(a, b, all)}}),
                             ToolContext{dir, nullptr});
     std::string now;
     current_text(dir + "/f", now);
@@ -1726,11 +1740,18 @@ static void test_folding() {
   CHECK(!fold_pays(c));  // too little
   c = FoldCosts{};
   c.savings = 30000, c.suffix = 20000, c.candidates = 20, c.requests = 60, c.since_last = 30;
-  CHECK(fold_pays(c));   // warm, but 0.1 * 30000 * 20 > 1.6 * 1.15 * 20000
+  CHECK(fold_pays(c));   // warm, but 0.1 * 30000 * 25 > 1.6 * 1.15 * 20000
   c.suffix = 400000;
   CHECK(!fold_pays(c));  // rewriting a long rest of the conversation costs more
   c.suffix = 20000, c.since_last = 5;
   CHECK(!fold_pays(c));  // folded just now
+  // The same results on two open models: re-reading them costs 0.2x the input price on one and 0.02x on the other.
+  c.savings = 10000, c.suffix = 30000, c.since_last = 30, c.write = 1;
+  c.read = model_profile("zai-org/GLM-5.3-Flash").cache_read;
+  CHECK(c.read == 0.2 && fold_pays(c));
+  c.read = model_profile("deepseek-ai/DeepSeek-V4.1-Flash").cache_read;
+  CHECK(c.read == 0.02 && !fold_pays(c));
+  CHECK(model_profile("some-model").cache_read == 0.1);
 }
 
 int main() {

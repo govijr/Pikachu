@@ -85,7 +85,7 @@ void Agent::learn_window(const std::string& error) {
 }
 
 int64_t Agent::compact_threshold() const {
-  return cfg_.compact_at.threshold(window_);
+  return cfg_.compact_at.threshold(window_, info_.price.long_over);
 }
 
 void Agent::compact_if_needed() {

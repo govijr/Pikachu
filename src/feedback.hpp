@@ -49,8 +49,11 @@ class Feedback {
   // model request, approval or other tool. Its closing snapshot can then open this one.
   void before(const std::string& name, const json::Value& input, bool notes = true, bool back_to_back = false,
               bool mutating = false, const std::atomic<bool>* cancel = nullptr);
-  void after(const std::string& name, const json::Value& input, ToolResult& result,
-             const std::atomic<bool>* cancel, bool notes = true, bool defer_checks = false);
+  // For a command that has been running alongside the call before() was last called for: they are observed as one.
+  void join(const std::string& name);
+  // `others_run`: commands observed together with this one are still running, so what changed is told with the last.
+  void after(const std::string& name, const json::Value& input, ToolResult& result, const std::atomic<bool>* cancel,
+             bool notes = true, bool defer_checks = false, bool others_run = false);
   void begin_batch() { budget_.reset(); batch_checks_ = 0; batch_check_ms_ = 0; }
   // Checks these files now. Returns failures and cleared failures as notes; files that pass quietly go in passed.
   std::string check_edits(const std::vector<std::string>& paths, const std::atomic<bool>* cancel,
@@ -110,6 +113,7 @@ class Feedback {
   size_t batch_checks_ = 0;
   long batch_check_ms_ = 0;
   bool repeated_ = false;
+  bool joined_ = false;  // several commands are observed as one
   Metrics metrics_;
 };
 

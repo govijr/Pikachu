@@ -98,6 +98,16 @@ std::string json_row_preview(std::string_view text) {
 
 }  // namespace
 
+Array Agent::own_tools() const {
+  Array defs = tool_definitions().items();
+  if (cfg_.web)
+    for (Value& t : web_tool_definitions()) defs.push_back(std::move(t));
+  if (offers_exec(cfg_)) defs.push_back(exec_tool_definition());
+  if (cfg_.policy)  // a child agent: only what its role allows
+    std::erase_if(defs, [&](const Value& t) { return !cfg_.policy->tools.count(t["name"].as_str()); });
+  return defs;
+}
+
 bool Agent::prepare_tools() {
   if (tools_ready_) return true;
   // Conversations from before there was an `mcp` tool go on using the tools they were saved with.
@@ -122,15 +132,16 @@ bool Agent::prepare_tools() {
   if (resumed_) {
     if (!mcp_on_demand_) check_saved_tools(mcp_tools);
     if (!prepare_automation(tools_.items_mut())) return false;
+    for (const Value& t : tools_.items())
+      if (t["name"].as_str() == kMoreTools)
+        for (std::string& name : on_demand_tools(t)) on_demand_.insert(std::move(name));
   } else {
-    Array defs = tool_definitions().items();
-    if (cfg_.web)
-      for (Value& t : web_tool_definitions()) defs.push_back(std::move(t));
-    if (cfg_.policy)  // a child agent: only what its role allows
-      defs.erase(std::remove_if(defs.begin(), defs.end(), [&](const Value& t) { return !cfg_.policy->tools.count(t["name"].as_str()); }),
-                 defs.end());
+    // A child agent has few tools as it is.
+    ToolChoice choice = cfg_.policy ? ToolChoice{own_tools(), {}} : choose_tools(own_tools(), cfg_.model);
+    Array defs = std::move(choice.offered);
+    on_demand_ = {choice.on_demand.begin(), choice.on_demand.end()};
+    system_ = system_blocks(cfg_, code_);  // for the model as it is now
     if (!prepare_automation(defs)) return false;
-    if (offers_exec(cfg_)) defs.push_back(exec_tool_definition());
     if (mcp_on_demand_) defs.push_back(mcp_tool_definition());
     if (wakes_) defs.push_back(WakeHub::tool_definition());
     if (cfg_.team && !cfg_.policy) defs.push_back(task_tool_definition(*cfg_.team));
@@ -214,7 +225,7 @@ Value Agent::call_from_command(const Value& call) {
     return calls.declined ? "the user declined an earlier call by this command" : "";
   };
   // The same checks as for a call the model makes itself, in the same order.
-  if (!unwrap_mcp("mcp", Value(Object{{"action", "call"}, {"tool", call["tool"]}, {"input", call["input"]}}), name, input))
+  if (!unwrap_call("mcp", Value(Object{{"action", "call"}, {"tool", call["tool"]}, {"input", call["input"]}}), name, input))
     return refuse("its name must be an MCP tool's full name, mcp__<server>__<tool>, and its input an object");
   if (const std::string why = stopped(); !why.empty()) return refuse(why);
   if (mcp_ && !mcp_->wait([this] { return cancel_->load() || send_now(); }, name.substr(5, name.find("__", 5) - 5)))

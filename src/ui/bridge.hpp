@@ -71,6 +71,7 @@ class Bridge : public Frontend, public Backend, public Dialog {
   void tool_output(const std::string& id, std::string_view text) override;  // a command's reader thread
   void block_stop(const json::Value& block) override;
   void reply_discarded() override;
+  bool shows_overlap() const override { return true; }
   void tool_start(const std::string& id, const std::string& name, const json::Value& input) override;
   Approval approve(const std::string& id, const std::string& name, const json::Value& input, const std::string& about,
                    std::string& feedback) override;

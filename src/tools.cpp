@@ -1,6 +1,6 @@
 #include "tools.hpp"
 #include "discovery.hpp"
-#include "edit_hint.hpp"
+#include "edit_file.hpp"
 #include "media.hpp"
 #include "patch.hpp"
 
@@ -54,22 +54,6 @@ using json::Value;
 constexpr int kDefaultReadLines = 600;
 constexpr size_t kMaxReadChars = 40000;      // read_file stops at the last line that fits
 constexpr size_t kMaxLineLen = 2000;
-
-Value prop(const char* type, const char* desc) {
-  return Value(Object{{"type", type}, {"description", desc}});
-}
-
-Value tool(const char* name, const char* desc, Object props, Array required) {
-  return Value(Object{
-      {"name", name},
-      {"description", desc},
-      // Large inputs (file bodies) stream as generated; we validate ourselves.
-      {"eager_input_streaming", true},
-      {"input_schema", Value(Object{{"type", "object"},
-                                    {"properties", Value(std::move(props))},
-                                    {"required", Value(std::move(required))}})},
-  });
-}
 
 ToolResult err(std::string msg) { return {std::move(msg), true}; }
 
@@ -184,135 +168,6 @@ ToolResult write_file(const Value& in, const ToolContext& ctx) {
   return result;
 }
 
-// Turns \r\n into \n. A lone \r is kept.
-std::string fold_crlf(const std::string& s) {
-  std::string out;
-  out.reserve(s.size());
-  for (size_t i = 0; i < s.size(); ++i)
-    if (s[i] != '\r' || i + 1 >= s.size() || s[i + 1] != '\n') out.push_back(s[i]);
-  return out;
-}
-
-struct Span {
-  size_t begin, end;
-};
-
-std::vector<Span> find_spans(const std::string& data, const std::string& text) {
-  std::vector<Span> out;
-  for (size_t pos = data.find(text); pos != std::string::npos; pos = data.find(text, pos + text.size()))
-    out.push_back({pos, pos + text.size()});
-  return out;
-}
-
-// Moves spans of fold_crlf(data) to the same text in data.
-void unfold_spans(const std::string& data, std::vector<Span>& spans) {
-  size_t i = 0, folded = 0;
-  auto to_data = [&](size_t target) {
-    while (folded < target) {
-      if (data[i] == '\r' && i + 1 < data.size() && data[i + 1] == '\n') ++i;
-      ++i;
-      ++folded;
-    }
-    return i;
-  };
-  for (Span& s : spans) {
-    s.begin = to_data(s.begin);
-    s.end = to_data(s.end);
-  }
-}
-
-// Whether the text at a span uses \r\n: decided by the first line ending in
-// it, else the next one after it, else the last one before it.
-bool uses_crlf(const std::string& data, const Span& s) {
-  size_t nl = data.find('\n', s.begin);
-  if (nl == std::string::npos && s.begin > 0) nl = data.rfind('\n', s.begin - 1);
-  return nl != std::string::npos && nl > 0 && data[nl - 1] == '\r';
-}
-
-ToolResult edit_file(const Value& in, const ToolContext& ctx) {
-  ToolResult e;
-  std::string path, old_s, new_s;
-  if (!get_str(in, "path", path, e) || !get_str(in, "old_string", old_s, e) ||
-      !get_str(in, "new_string", new_s, e))
-    return e;
-  bool all = in["replace_all"].as_bool(false);
-  if (old_s.empty()) return err("old_string is empty; use write_file to create a file");
-  if (old_s == new_s) return err("old_string and new_string are identical");
-
-  fs::path p = resolve(ctx, path);
-  std::string data, error;
-  if (!read_all(p, data, error)) return err(error);
-
-  // \n and \r\n match each other: models usually write \n whatever the file uses.
-  const bool old_crlf = old_s.find("\r\n") != std::string::npos;
-  const bool fold = old_crlf || data.find("\r\n") != std::string::npos;
-  std::vector<Span> spans;
-  if (!fold) {
-    spans = find_spans(data, old_s);
-  } else {
-    const std::string folded = fold_crlf(data);
-    spans = find_spans(folded, fold_crlf(old_s));
-    if (spans.empty() && old_s.back() == '\r') {
-      // Copied up to the \r of a \r\n: use the whole line ending in both strings.
-      old_s.back() = '\n';
-      if (!new_s.empty() && new_s.back() == '\r') new_s.pop_back();
-      new_s.push_back('\n');
-      spans = find_spans(folded, fold_crlf(old_s));
-    }
-    unfold_spans(data, spans);
-  }
-  const size_t count = spans.size();
-  if (count == 0)
-    return err("old_string not found in " + path +
-               ". It must match exactly, including whitespace." + edit_hint(data, old_s));
-  if (count > 1 && !all) {
-    size_t line = 1, pos = 0;
-    std::string locations;
-    for (size_t i = 0; i < std::min<size_t>(count, 12); ++i) {
-      while (pos < spans[i].begin)
-        if (data[pos++] == '\n') ++line;
-      locations += (i ? ", " : "") + std::to_string(line);
-    }
-    if (count > 12) locations += ", …";
-    return err("old_string appears " + std::to_string(count) + " times in " + path + " at lines " + locations +
-               ". Add surrounding context to make it unique, or set replace_all.");
-  }
-
-  const std::string new_lf = fold_crlf(new_s);
-  std::string new_crlf;
-  for (char c : new_lf) {
-    if (c == '\n') new_crlf.push_back('\r');
-    new_crlf.push_back(c);
-  }
-  std::string out;
-  size_t last = 0;
-  for (const Span& s : spans) {
-    out.append(data, last, s.begin - last);
-    // In \n text, a new \r\n is deliberate unless old_string had \r\n too.
-    out += fold && uses_crlf(data, s) ? new_crlf : old_crlf ? new_lf : new_s;
-    last = s.end;
-  }
-  out.append(data, last, std::string::npos);
-  if (out == data)
-    return err("no change: only the line endings differ, and edit_file keeps the file's. Use bash to convert them.");
-  const auto original = sha256(data);
-  const auto version = stamp_of(p);
-  auto guard = [&]() -> std::string {
-    if (stamp_of(p) != version || file_digest(p) != original)
-      return "Not edited: " + path + " changed while the edit was prepared. Re-read it and retry.";
-    return "";
-  };
-  if (!write_all(p, out, error, guard)) return err(error);
-  const size_t at = count_lines(std::string_view(data).substr(0, spans[0].begin)) +
-                    (spans[0].begin == 0 || data[spans[0].begin - 1] == '\n');
-  const size_t made = all ? count : 1;
-  ToolResult result{"Edited " + path + " (" + std::to_string(made) + " replacement" + (made == 1 ? " at" : "s, first at") +
-                        " line " + std::to_string(at) + "; now " + lines_text(out) + ")",
-                    false};
-  result.file_digest = sha256(out);
-  return result;
-}
-
 std::string first_line(const std::string& s, size_t max = 100) {
   std::string l = s.substr(0, s.find('\n'));
   if (l.size() > max) l = l.substr(0, max) + "…";
@@ -327,133 +182,6 @@ void append_note(ToolResult& result, const std::string& note) {
     result.content.push(Value(Object{{"type", "text"}, {"text", note}}));
   else
     result.text += "\n\n" + note;
-}
-
-json::Value tool_definitions() {
-  // Offer regex mode only where it can run, so a model never spends a call finding out.
-  const bool regex = std::filesystem::path(which("rg")).is_absolute();
-  return Value(Array{
-      tool("search", "Search non-sensitive workspace files. Hits by path are [line, snippet, optional enclosing signature hint]. Pass next_offset as offset for more.",
-           Object{{"mode", prop("string", regex ? "text (literal, default), regex (ripgrep), symbols or files"
-                                                : "text (literal, default), symbols or files")},
-                  {"query", prop("string", regex ? "Required for text and regex. Use (?i) for case-insensitive regex."
-                                                 : "Required for text")},
-                  {"glob", prop("string", "Relative path filter, e.g. src/*.cpp")},
-                  {"offset", prop("integer", "Matches to skip")}}, Array{}),
-      tool("read_file",
-           "Read a text file. Output lines are prefixed with their 1-based line number and a tab "
-           "(the prefix is not part of the file). Reads up to 600 lines; use offset and limit for "
-           "more, or to read only the part you need. Also shows images (PNG, JPEG, GIF, WebP) and videos: "
-           "a video comes as one sheet of evenly spaced frames.",
-           Object{{"path", prop("string", "File path, absolute or relative to the working directory")},
-                  {"outline", prop("boolean", "List likely declarations with line numbers only")},
-                  {"symbol", prop("string", "Start at a unique declaration, up to 150 lines by default, stopping at the next peer")},
-                  {"offset", prop("integer", "1-based line to start reading from")},
-                  {"limit", prop("integer", "Maximum number of lines to return")},
-                  {"start", prop("number", "Video: seconds to start from")},
-                  {"end", prop("number", "Video: seconds to stop at")},
-                  {"frames", prop("integer", "Video: frames to show, 1-16 (default 8; 1 gives one full-size frame)")}},
-           Array{"path"}),
-      tool("write_file",
-           "Create or overwrite a file with the given content. Parent directories are created. "
-           "All of an existing file must be read with read_file first. Prefer edit_file for changes to existing files.",
-           Object{{"path", prop("string", "File path")},
-                  {"content", prop("string", "The full file content")}},
-           Array{"path", "content"}),
-      tool("edit_file",
-           "Replace an exact string in a file. old_string must match the file exactly, including "
-           "whitespace and indentation, and must be unique unless replace_all is true. \\n and \\r\\n match "
-           "each other, and the file's line endings are kept. Read the file "
-           "first. Do not include line-number prefixes from read_file.",
-           Object{{"path", prop("string", "File path")},
-                  {"old_string", prop("string", "Exact text to replace")},
-                  {"new_string", prop("string", "Replacement text")},
-                  {"replace_all", prop("boolean", "Replace every occurrence (default false)")}},
-           Array{"path", "old_string", "new_string"}),
-      tool("apply_patch",
-           "Change several files, or several places in a file, in one call: add, update, delete and move files. "
-           "Use it instead of a series of edit_file or write_file calls. Format:\n"
-           "*** Begin Patch\n"
-           "*** Add File: path/new.ts\n"
-           "+every line of the new file, each starting with +\n"
-           "*** Update File: path/old.ts\n"
-           "*** Move to: path/renamed.ts   (optional)\n"
-           "@@ class Example   (optional: a line to find first, when the lines below aren't unique)\n"
-           " an unchanged line, starting with a space\n"
-           "-a line to remove\n"
-           "+a line to add\n"
-           "*** Delete File: path/gone.ts\n"
-           "*** End Patch\n"
-           "Give about 3 unchanged lines before and after each change; start another @@ section for the next change "
-           "in the same file. Unchanged and removed lines must match the file. Paths are relative to the working "
-           "directory. Nothing is written unless every change applies. Adding a file that exists replaces it, which "
-           "needs all of it read first, as for write_file.",
-           Object{{"patch", prop("string", "The whole patch, from *** Begin Patch to *** End Patch")}},
-           Array{"patch"}),
-      tool("bash",
-           "Run a shell command with bash in the working directory and return stdout and stderr. Use it for "
-           "search, builds, tests, servers and git. If it is still running after wait_ms, it keeps running and "
-           "you get its process number for the process tool. Color codes and progress redraws are removed, and runs "
-           "of identical lines are counted. Output over 10000 characters is truncated in the middle, keeping lines "
-           "there that mention errors or warnings, and the result says which file has all of it. There is no input "
-           "unless tty is true.",
-           Object{{"command", prop("string", "The command to run")},
-                  {"wait_ms", prop("integer", "How long to wait for it to finish, in milliseconds (default "
-                                              "120000, or 10000 with tty; max 600000). Use a few seconds for servers and watchers")},
-                  {"preview", prop("boolean", "Set false if you need the usual command output instead of a compact build preview")},
-                  {"tty", prop("boolean", "Run it in a terminal, for programs that need one or ask for input "
-                                          "(REPLs, debuggers, prompts). Returns once it has been quiet for a "
-                                          "second. Not for full-screen programs (default false)")}},
-           Array{"command"}),
-      tool("process",
-           "Check, wait for, type into or stop a process that bash left running. Returns its new output and "
-           "status when the process ends, when wait_ms runs out or, if it has a terminal, when new output has "
-           "been quiet for a second. You are told when a background process ends, so there is no need to poll: "
-           "do other work, or wait with a long wait_ms.",
-           Object{{"id", prop("integer", "The process number")},
-                  {"input", prop("string", "Text to type; only for processes started with tty. Sent exactly as "
-                                           "given, so end a line with \\n to press Enter. \\u0003 is Ctrl-C and "
-                                           "\\u0004 is Ctrl-D")},
-                  {"wait_ms", prop("integer", "How long to wait at most, in milliseconds (default 10000 with input, "
-                                              "otherwise 30000; 0 checks at once; max 600000)")},
-                  {"stop", prop("boolean", "Stop it and everything it started")}},
-           Array{"id"}),
-  });
-}
-
-json::Value mcp_tool_definition() {
-  Value def = tool("mcp",
-                   "Find and call tools of the user's MCP servers, which are listed between pikachu-tools tags. \"search\" finds tools by "
-                   "what they do and gives their definitions; with a server and no query, it lists that server's tools. "
-                   "\"describe\" gives one tool's definition. \"call\" calls one. You must have seen a tool's definition before you "
-                   "call it: if you haven't, the call isn't run and you get the definition instead. "
-                   "For several calls, or results you only need part of, let a bash command (without tty) call tools and print "
-                   "just what you need: \"$PIKACHU_BIN\" mcp call <tool> '<input as JSON>' prints a result's data (as JSON if it's "
-                   "structured). Use - as the input to read it from stdin. It exits with 1 if the tool failed and 3 if it "
-                   "wasn't run. This stops working when bash stops waiting, so don't use it in the background.",
-                   Object{{"action", prop("string", "What to do")},
-                          {"query", prop("string", "search: a few words for what the tool does")},
-                          {"server", prop("string", "search: only this server")},
-                          {"tool", prop("string", "describe and call: the tool's full name, mcp__<server>__<tool>")},
-                          {"input", prop("object", "call: the tool's input, as its definition says")}},
-                   Array{"action"});
-  def.find("input_schema")->find("properties")->find("action")->set("enum", Value(Array{"search", "describe", "call"}));
-  return def;
-}
-
-bool unwrap_mcp(const std::string& name, const Value& input, std::string& tool, Value& tool_input) {
-  // Only MCP tools, so this can't be another way to run ax's own.
-  if (name != "mcp" || input["action"].as_str() != "call" || input["tool"].as_str().rfind("mcp__", 0) != 0) return false;
-  const Value* given = input.find("input");
-  Value args = given && !given->is_null() ? *given : Value(Object{});
-  if (args.is_string()) {  // some models send it as text
-    Value parsed;
-    if (json::try_parse(args.as_str(), parsed)) args = std::move(parsed);
-  }
-  if (!args.is_object()) return false;
-  tool = input["tool"].as_str();
-  tool_input = std::move(args);
-  return true;
 }
 
 bool is_builtin_tool(const std::string& name) {
@@ -509,7 +237,10 @@ std::string tool_summary(const std::string& name, const json::Value& in) {
   }
   if (name == "write_file")
     return in["path"].as_str() + " (" + std::to_string(in["content"].as_str().size()) + " bytes)";
-  if (name == "edit_file") return in["path"].as_str();
+  if (name == "edit_file") {
+    const size_t edits = in["edits"].size();
+    return in["path"].as_str() + (edits > 1 ? " (" + std::to_string(edits) + " edits)" : "");
+  }
   if (name == "apply_patch") {
     const auto paths = patch_paths(in);
     if (paths.empty()) return "(patch that doesn't parse)";

@@ -11,6 +11,7 @@
 
 #include "repl.hpp"
 #include "roles.hpp"
+#include "tool_catalog.hpp"
 #include "tools.hpp"
 #include "turn_summary.hpp"
 #include "ui/view.hpp"
@@ -380,7 +381,7 @@ ToolCall Bridge::describe(const std::string& id, const std::string& name, const 
     call.verb = "patch";
     call.target = tool_summary(name, input);
     call.diff = approval_details(name, input, cwd_);
-  } else if (name == "mcp" && unwrap_mcp(name, input, tool, tool_input)) {
+  } else if (name == "mcp" && unwrap_call(name, input, tool, tool_input)) {
     call.verb = "mcp";
     call.target = tool;
   }
@@ -473,7 +474,7 @@ Frontend::Approval Bridge::approve(const std::string& id, const std::string& nam
 void Bridge::tool_end(const std::string& id, const std::string&, const json::Value&, const ToolResult& r) {
   ToolDone done{r.is_error, 0, r.text};
   if (auto it = started_.find(id); it != started_.end()) {
-    done.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - it->second).count();
+    done.seconds = r.seconds > 0 ? r.seconds : std::chrono::duration<double>(std::chrono::steady_clock::now() - it->second).count();
     started_.erase(it);
   }
   post([id, done](Screen& s) { s.tool_end(id, done); });

@@ -56,6 +56,8 @@ struct ModelInfo {
 
 ModelInfo model_info(const std::string& provider, const std::string& model);
 
+bool is_opencode(const std::string& provider);  // whether it is one of OpenCode's own services
+
 // What a request with these token counts costs at list prices, in $; nullopt when the price is unknown.
 // long_writes: its cache writes were for the long lifetime (CacheInfo::long_write).
 std::optional<double> request_cost(const ModelInfo& info, const Usage& usage, bool long_writes);

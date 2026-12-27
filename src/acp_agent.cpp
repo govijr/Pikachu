@@ -144,10 +144,12 @@ Array approval_content(const std::string& name, const Value& in, const std::stri
     if (!out.empty()) return out;
   }
   if (name == "edit_file") {
-    if (in["replace_all"].as_bool(false))
-      out.push_back(Value(Object{{"type", "content"}, {"content", Value(Object{{"type", "text"}, {"text", "Replaces every occurrence:"}})}}));
-    out.push_back(Value(Object{{"type", "diff"}, {"path", path}, {"oldText", visible(in["old_string"].as_str())},
-                               {"newText", visible(in["new_string"].as_str())}}));
+    for (const Value& edit : in["edits"].items()) {
+      if (edit["replace_all"].as_bool(false))
+        out.push_back(Value(Object{{"type", "content"}, {"content", Value(Object{{"type", "text"}, {"text", "Replaces every occurrence:"}})}}));
+      out.push_back(Value(Object{{"type", "diff"}, {"path", path}, {"oldText", visible(edit["old_string"].as_str())},
+                                 {"newText", visible(edit["new_string"].as_str())}}));
+    }
     return out;
   }
   std::string text = name == "bash" ? in["command"].as_str() : name == "read_file" ? path : name == "process" ? about : in.dump();
@@ -222,6 +224,8 @@ class AcpFrontend : public Frontend {
     return Approval::Deny;  // anything unrecognized is a rejection
   }
 
+  bool shows_overlap() const override { return true; }
+
   void tool_running(const std::string& id) override {
     update(Value(Object{{"sessionUpdate", "tool_call_update"}, {"toolCallId", id}, {"status", "in_progress"}}));
   }
@@ -235,8 +239,9 @@ class AcpFrontend : public Frontend {
     } forget{patch_before_, id};
     std::string path = tool_path(ToolContext{cwd_, nullptr}, name, in);
     if (!r.is_error && name == "edit_file") {
-      content.push_back(Value(Object{{"type", "diff"}, {"path", path}, {"oldText", in["old_string"].as_str()},
-                                     {"newText", in["new_string"].as_str()}}));
+      for (const Value& edit : in["edits"].items())
+        content.push_back(Value(Object{{"type", "diff"}, {"path", path}, {"oldText", edit["old_string"].as_str()},
+                                       {"newText", edit["new_string"].as_str()}}));
     } else if (name == "apply_patch" && !r.changes.empty()) {
       const std::vector<PatchPreview> before = std::move(patch_before_[id]);
       auto find = [&](const std::string& path, bool moved) -> const PatchPreview* {
