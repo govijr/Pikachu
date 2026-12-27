@@ -1,4 +1,5 @@
-// The agent's local tools: search, read_file, write_file, edit_file, apply_patch, bash, process.
+// Runs the agent's local tools: search, read_file, write_file, edit_file, apply_patch, bash, process. What the model
+// is told about them is in tool_catalog.hpp, and what it may call their arguments in tool_args.hpp.
 #pragma once
 
 #include <atomic>
@@ -33,9 +34,12 @@ struct ToolResult {
   // bash and process: the process still running (0 if none), or its exit code once it ended.
   int process = 0;
   std::optional<int> exit_code;
+  double seconds = 0;  // how long it took, if it ran alongside another call (0: as long as the call was shown)
 };
 
 class Processes;
+
+inline constexpr size_t kOutputLimit = 10000;
 
 struct ToolContext {
   std::string cwd;  // absolute working directory for relative paths and commands
@@ -49,14 +53,9 @@ struct ToolContext {
   bool tool_previews = false;
   std::function<std::string()> before_replace;  // last check before replacing a file; empty means allowed
   std::function<void(std::string_view text)> on_output;  // what bash's command prints while it runs, from another thread
+  size_t output_limit = kOutputLimit;  // bytes of a command's output shown to the model, from its start and its end
 };
 
-json::Value tool_definitions();
-// The one tool for finding and calling MCP tools; see mcp_catalog.hpp.
-json::Value mcp_tool_definition();
-// If this is a call to an MCP tool through `mcp`, gets that tool and its input. Everything to do with
-// the call (approval, undo, what the user sees) must use those instead.
-bool unwrap_mcp(const std::string& name, const json::Value& input, std::string& tool, json::Value& tool_input);
 bool is_builtin_tool(const std::string& name);
 // Adds a note after a tool's result.
 void append_note(ToolResult& result, const std::string& note);

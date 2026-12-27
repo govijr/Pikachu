@@ -39,7 +39,8 @@ rex.set("resume.trust.pikachu", {
     ["--browser"] = "keep", ["--computer-use"] = "keep", ["--plain"] = "keep", ["--no-color"] = "keep",
     ["--no-mcp"] = "keep", ["--no-undo"] = "keep", ["--no-wake"] = "keep", ["--no-watch"] = "keep",
     ["--no-feedback"] = "keep", ["--no-compact"] = "keep", ["--no-thinking"] = "keep", ["--no-fallback"] = "keep",
-    ["--no-instructions"] = "keep",
+    ["--no-instructions"] = "keep", ["--finish-check"] = "keep", ["--no-finish-check"] = "keep",
+    ["--finish-check-model"] = { "keep", values = 1 }, ["--atif"] = { "keep", values = 1 },
   },
 })
 ```

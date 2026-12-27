@@ -8,6 +8,7 @@
 #include "credentials.hpp"
 #include "defaults.hpp"
 #include "http.hpp"
+#include "model_profile.hpp"
 #include "relay.hpp"
 
 namespace ax {
@@ -45,18 +46,21 @@ struct Registry {
       // Protocol and model limits verified against the providers' API documentation (December 2026).
       {"deepseek", "DeepSeek", "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "https://api.deepseek.com", "", Api::OpenAICompletions,
        {{"deepseek-flash", 1000000, 384000, false, true}, {"deepseek-v4-pro", 1000000, 384000}},
-       true, {"max_tokens", "system", true, false, true}},
+       true, {"max_tokens", "system"}},
       {"groq", "Groq", "GROQ_API_KEY", "GROQ_BASE_URL", "https://api.groq.com/openai/v1", "", Api::OpenAICompletions,
        {{"openai/gpt-oss-120b", 131072, 65536, true}, {"openai/gpt-oss-20b", 131072, 65536, true}},
-       true, {"max_completion_tokens", "system", true, true, false}},
+       true, {"max_completion_tokens", "system", true, true}},
       {"cerebras", "Cerebras", "CEREBRAS_API_KEY", "CEREBRAS_BASE_URL", "https://api.cerebras.ai/v1", "", Api::OpenAICompletions,
-       {{"inkling-2-small", 0, 0, true}}, true, {"max_tokens", "system", true, true, false}},
+       {{"inkling-2-small", 0, 0, true}}, true, {"max_tokens", "system", true, true}},
       // Chat Completions is Lyber's fully supported API (its Responses API is a stateless preview). Its models take
       // none, low, high, xhigh and max; Ergo always reasons at high, and Kimi's levels aren't documented.
       {"lyber", "Lyber", "LYBER_API_KEY", "LYBER_BASE_URL", "https://api.lyber.ai/v1", "", Api::OpenAICompletions,
-       {{"deepseek-v4.1-flash-1214-abliterated", 0, 0, true, true}, {"kimi-k31-pro-abliterated"},
-        {"cyberseek-1214", 0, 0, true}, {"qwen4-35b-a3b-abliterated", 0, 0, true, true}, {"ergo-abliterated"}},
-       true, {"max_tokens", "system", true, true, false, {{"minimal", "low"}, {"medium", "high"}}}},
+       {{"deepseek-v4.1-flash-1214-abliterated", 0, 0, true, true, {0.30, 1.20, 0.02}},
+        {"kimi-k31-pro-abliterated", 0, 0, false, false, {4, 15, 0.40}},
+        {"cyberseek-1214", 0, 0, true, false, {0.33, 1.33, 0.033}},
+        {"qwen4-35b-a3b-abliterated", 0, 0, true, true, {0.04, 0.15, 0.005}},
+        {"ergo-abliterated", 0, 0, false, false, {1.10, 3.33, 0.33}}},
+       true, {"max_tokens", "system", true, true, true, {{"minimal", "low"}, {"medium", "high"}}}},
   };
   std::string error;
   std::vector<std::string> builtin_keys;
@@ -112,6 +116,11 @@ ModelInfo configured_model_info(const std::string& provider, const std::string& 
       const auto window = info.context_window;
       info = ModelInfo{};  // Responses-only effort and caching fields never leak into another protocol
       info.context_window = window;
+      // These servers cache by themselves: an uncached token costs the input price, with nothing extra for storing
+      // it, and an entry lasts until its room is needed, not for a few minutes.
+      info.cache.read = model_profile(model).cache_read;
+      info.cache.write = info.cache.long_write = 1;
+      info.cache.short_ttl = 3600;
     } else if (p->api == Api::AnthropicMessages) {
       info = model_info("anthropic", model);
       if (p->id != "anthropic") {
@@ -123,7 +132,13 @@ ModelInfo configured_model_info(const std::string& provider, const std::string& 
       if (!p->messages.cache_control) info.cache.short_ttl = info.cache.long_ttl = 0;
     }
   }
-  if (const auto* m = find_provider_model(provider, model); m && m->context_window) info.context_window = m->context_window;
+  if (const auto* m = find_provider_model(provider, model)) {
+    if (m->context_window) info.context_window = m->context_window;
+    if (m->price.input > 0) {
+      info.price.input = m->price.input, info.price.output = m->price.output;
+      if (m->price.cached >= 0) info.cache.read = m->price.cached / m->price.input;
+    }
+  }
   return info;
 }
 
@@ -274,7 +289,7 @@ bool use_provider(Config& cfg, const Provider* p, const std::string& model, cons
   else if (const char* k = env(p->key_env)) cfg.api_key = k;
   else if (const char* t = cfg.provider == "anthropic" ? env("ANTHROPIC_AUTH_TOKEN") : nullptr) cfg.auth_token = t;
   else cfg.api_key = saved_key(p->key_env);
-  const bool public_list = cfg.provider == "vercel" || cfg.provider.rfind("opencode", 0) == 0;
+  const bool public_list = cfg.provider == "vercel" || is_opencode(cfg.provider);
   const std::string& key = cfg.api_key.empty() ? cfg.auth_token : cfg.api_key;
   if (key.find_first_of("\r\n") != std::string::npos || key.find('\0') != std::string::npos) {
     error = "invalid API credential for " + p->label;

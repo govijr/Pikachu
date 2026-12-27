@@ -263,7 +263,8 @@ def test_exec():
     check(code == 0 and open(f"{ws}/e1.txt").read() == "ONE\n", "exec applied the patch", out + result)
     check("cat: ONE exit: 3 false" in result and "[calls]" in result and "(exit 3)" in result,
           "the script saw each result in order and the calls are listed", result[-800:])
-    check(any(t["name"] == "exec" for t in api.bodies[0]["tools"]), "exec is offered")
+    more = next(t for t in api.bodies[0]["tools"] if t["name"] == "more_tools")
+    check("exec" in more["input_schema"]["properties"]["tool"]["enum"], "exec is offered")
 
     # A command still running gives its process, which a script can keep and stop later.
     js = ("const s = await tools.bash({command: 'sleep 30', wait_ms: 200});\n"
@@ -301,13 +302,15 @@ def test_snapshot_reuse():
               str(out) + str(api.results()))
         return sum("-co --exclude-standard" in line for line in open(log))
 
-    cmd, read = ["bash", {"command": ":; :"}], ["read_file", {"path": "keep.txt"}]
+    # touch keeps its place among the commands of a reply; the other could run at the same time as more like it.
+    cmd, free, read = ["bash", {"command": "touch -c none"}], ["bash", {"command": ":; :"}], ["read_file", {"path": "keep.txt"}]
     ls = ["bash", {"command": "ls"}]
     long = ["bash", {"command": ":; sleep 300", "wait_ms": 100}]
     look, wait = ["process", {"id": 1, "wait_ms": 0}], ["process", {"id": 1, "wait_ms": 100}]
     try:
         for script, expected, what in (
                 ([[cmd, cmd, cmd], "done"], 4, "back-to-back commands share snapshots"),
+                ([[free, free, free], "done"], 2, "commands that run at the same time are observed as one"),
                 ([[cmd], [cmd], [cmd], "done"], 6, "commands in separate responses don't"),
                 ([[cmd, read, cmd], "done"], 4, "nor do commands with another tool between them"),
                 ([[cmd, ls, cmd], "done"], 4, "or a read-only command"),
@@ -864,7 +867,7 @@ IMAGES = """
 import json, sys
 png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 images = {"mislabelled": png, "svg": "PHN2Zz48L3N2Zz4=", "broken": "iVBORw0KGgo!", "empty": "", "huge": "iVBORw0KGgo" + "A" * 10000001,
-          "failed": png}
+          "again": png, "failed": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC"}
 for line in sys.stdin:
     m = json.loads(line)
     if "id" not in m: continue
@@ -885,13 +888,14 @@ def test_mcp_images():
     with open(config, "w") as f:
         json.dump({"mcpServers": {"img": {"command": sys.executable, "args": ["-c", IMAGES]}}}, f)
     try:
-        names = ["mislabelled", "svg", "broken", "empty", "huge", "failed"]
+        names = ["mislabelled", "svg", "broken", "empty", "huge", "again", "failed"]
         code, out, api = one_shot([[[f"mcp__img__{n}", {}] for n in names], "done"], "-y")
     finally:
         os.remove(config)
-    good, *bad, failed = api.results()
-    check(code == 0 and "duplicate" in good["content"][0]["text"] and
-          failed["content"][1]["source"]["media_type"] == "image/png", "the newest copy gets its real type and replaces the duplicate", out)
+    good, *bad, again, failed = api.results()
+    check(code == 0 and good["content"][0]["source"]["media_type"] == "image/png", "an image gets its real type", out)
+    check([b["type"] for b in again["content"]] == ["text"] and "still shown above" in again["content"][0]["text"],
+          "a second copy of it isn't sent, and says where the first is", str(again)[:300])
     check(len(bad) == 4 and all(b["content"][0]["type"] == "text" and "image omitted" in b["content"][0]["text"] for b in bad)
           and "too large" in bad[3]["content"][0]["text"], "images the API can't take are left out", str(bad)[:500])
     check("is_error" not in failed and "reported an error" in failed["content"][0]["text"] and

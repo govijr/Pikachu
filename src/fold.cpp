@@ -13,11 +13,13 @@ constexpr size_t kTailLines = 3;       // last lines kept: usually how it ended
 constexpr size_t kMaxPinned = 16;      // lines kept for what they say
 constexpr size_t kMaxPinnedLen = 260;  // longer lines are rarely a message
 
-// Thresholds and the break-even test follow caveman's Anthropic figures.
 constexpr int64_t kMinSaveCold = 2500;   // tokens, when the cache has expired anyway
-constexpr int64_t kMinSaveHot = 10000;   // tokens, while it is warm
-constexpr size_t kMinCandidatesHot = 12;
-constexpr int kCooldown = 18;            // requests between folds while warm
+constexpr int64_t kMinSaveHot = 4000;    // tokens, while it is warm
+constexpr size_t kMinCandidatesHot = 6;
+constexpr int kCooldown = 8;             // requests between folds while warm
+// How many more requests a conversation makes on average, however many it has made. Measured on five harnesses' public
+// runs: 25 to 48 on Terminal-Bench 2.1 and 48 to 95 on DeepSWE, after anything from 10 to 160 requests.
+constexpr double kRequestsLeft = 25;
 
 std::string lower(std::string_view s) {
   std::string out(s.substr(0, 400));
@@ -91,10 +93,8 @@ bool fold_pays(const FoldCosts& c) {
   if (c.cache_cold) return true;
   if (c.candidates < kMinCandidatesHot || c.savings < kMinSaveHot || c.since_last < kCooldown) return false;
   // Each later request reads `savings` fewer tokens from the cache; this one writes the cache again
-  // from the first folded message instead of reading it. How many requests are left is a guess that
-  // grows with the conversation.
-  const double left = std::clamp(0.35 * c.requests, 8.0, 20.0);
-  const double benefit = c.read * static_cast<double>(c.savings) * left;
+  // from the first folded message instead of reading it.
+  const double benefit = c.read * static_cast<double>(c.savings) * kRequestsLeft;
   const double cost = std::max(0.0, c.write - c.read) * static_cast<double>(c.suffix);
   return benefit > 1.6 * cost;
 }

@@ -1,3 +1,4 @@
+#include "completions.hpp"
 #include "stream.hpp"
 
 #include <algorithm>
@@ -63,7 +64,13 @@ void StreamAccumulator::handle_completions(const Value& event) {
     if (choice["index"].as_num() != 0) continue;  // pikachu requests one choice
     if (completion_terminal_) continue;
     const Value& delta = choice["delta"].is_object() ? choice["delta"] : choice["message"];
-    completion_text("thinking", delta["reasoning_content"].as_str() + delta["reasoning"].as_str());
+    for (const char* field : kReasoningFields) {
+      const std::string& reasoning = delta[field].as_str();
+      if (reasoning.empty()) continue;
+      if (reasoning_field.empty()) reasoning_field = field;
+      completion_text("thinking", reasoning);
+      break;
+    }
     completion_text("text", delta["content"].as_str());
     if (!delta["refusal"].as_str().empty()) {
       completion_text("text", delta["refusal"].as_str());

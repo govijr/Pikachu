@@ -45,9 +45,6 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 
-// Bytes of new output shown from each end. Whatever the model is shown stays in the conversation and goes
-// with every later request; the rest is in a log file that it can search or read part of.
-constexpr size_t kHalfResult = 5000;
 constexpr size_t kMaxLog = 16 << 20;        // the start of the output, in N.log
 constexpr size_t kMaxRecent = 1 << 20;      // past that, the end of it, in N-recent.log
 constexpr size_t kMaxKept = 16 << 20;       // a result from keep()
@@ -87,16 +84,19 @@ constexpr size_t kAlignSlack = 500;       // how far a cut may move to land on a
 // Output since the last report: the start and the end of it, and lines from
 // the dropped middle that mention errors or warnings.
 struct Window {
+  // Bytes shown from each end. Whatever the model is shown stays in the conversation and goes with every later request;
+  // the rest is in a log file that it can search or read part of.
+  size_t half = kOutputLimit / 2;
   std::string head, tail;
   size_t dropped = 0;
   std::string notable;             // kept lines from what was dropped, each ending in \n
   size_t notable_lines = 0, notable_more = 0;
 
   void add(std::string_view s) {
-    const size_t n = std::min(s.size(), tail.empty() ? kHalfResult - std::min(head.size(), kHalfResult) : 0);
+    const size_t n = std::min(s.size(), tail.empty() ? half - std::min(head.size(), half) : 0);
     head.append(s.substr(0, n));
     tail.append(s.substr(n));
-    if (tail.size() > 4 * kHalfResult) trim();
+    if (tail.size() > 4 * half) trim();
   }
   void keep_notable(std::string_view gone) {
     for (size_t pos = 0; pos < gone.size();) {
@@ -118,9 +118,14 @@ struct Window {
       ++notable_lines;
     }
   }
+  void clear() {
+    const size_t kept = half;
+    *this = Window{};
+    half = kept;
+  }
   void trim() {
-    if (tail.size() <= kHalfResult) return;
-    size_t cut = tail.size() - kHalfResult;
+    if (tail.size() <= half) return;
+    size_t cut = tail.size() - half;
     // Drop whole lines, so the end that is kept starts at a line.
     const size_t nl = tail.find('\n', cut);
     if (nl != std::string::npos && nl - cut < kAlignSlack) cut = nl + 1;
@@ -141,7 +146,7 @@ struct Window {
       out += "\n";
     }
     out += fold_repeats(tail);
-    *this = Window{};
+    clear();
     if (const size_t n = all ? 0 : unfinished_utf8(out)) {
       head = out.substr(out.size() - n);
       out.resize(out.size() - n);
@@ -278,7 +283,7 @@ struct Processes::Proc {
     added += s.size();
     if (checks) checks->feed(s);
     // Before anything is dropped from the window.
-    if (!log_started && fresh.head.size() + fresh.tail.size() + s.size() > 2 * kHalfResult) start_log();
+    if (!log_started && fresh.head.size() + fresh.tail.size() + s.size() > 2 * fresh.half) start_log();
     fresh.add(s);
     if (log_started) write_log(s);
     const size_t end = s.find_last_not_of("\r\n");
@@ -339,7 +344,7 @@ struct Processes::Proc {
     seen = total;
     std::string output = fresh.take(ended);
     if (!preview || diagnostics.empty() || diagnostics.size() > 2800 ||
-        !log_started || log_failed || log_size != added || new_bytes <= 2 * kHalfResult)
+        !log_started || log_failed || log_size != added || new_bytes <= 2 * fresh.half)
       return output;
     return "[Build output preview. Search the full log below, or use read_file with offset and limit.]\n" +
            std::string(diagnostics);

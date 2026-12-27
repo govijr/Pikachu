@@ -2,7 +2,8 @@
 #include "agent.hpp"
 #include "agent_internal.hpp"
 #include "mentions.hpp"
-#include "read_batch.hpp"
+#include "call_batch.hpp"
+#include "tool_args.hpp"
 
 #include <cmath>
 
@@ -68,16 +69,15 @@ ToolTraits Agent::classify(const std::string& name, const Value& input) const {
   if (is_automation(name)) return automation_traits(name, input, cfg_.approvals);
   ToolTraits traits;
   // exec itself changes nothing: each call its script makes is classified on its own.
-  if (name == "mcp" || name == "wake" || name == "exec" || gx_tool_only_reads(name, input)) return {false, false, false};
-  if (name == "task") return {true, false, false};
+  if (name == "mcp" || name == kMoreTools || name == "wake" || name == "exec" || gx_tool_only_reads(name, input)) return {false, false};
+  if (name == "task") return {true, false};
   if (is_web_tool(name)) {
     // Nothing here changes, but the request leaves this computer. In auto mode, only an address that came from the
     // model alone asks: it could have been made to carry something to that site.
     const bool given = name == "web_search" || web_links_.knows_all(input);
-    traits = {false, true, cfg_.approvals == ApprovalMode::Ask || !given};
+    traits = {false, cfg_.approvals == ApprovalMode::Ask || !given};
   } else if (is_builtin_tool(name)) {
-    traits.parallel_read = name == "read_file" || name == "search";
-    if (traits.parallel_read) traits.may_change = false;
+    if (name == "read_file" || name == "search") traits.may_change = false;
     if (name == "bash") traits.may_change = !is_read_only_command(input["command"].as_str());
     if (name == "process") traits.may_change = input["stop"].as_bool() || !input["input"].as_str().empty();
     traits.approval = tool_needs_approval(name, input, cfg_.cwd, processes_.log_dir(), auto_policy(cfg_.approvals));
@@ -158,118 +158,6 @@ std::string Agent::run_woken_turn(const std::string& note) {
   return stop;
 }
 
-ToolResult Agent::run_call(const std::string& id, const std::string& name, const Value& input, CallRun& run,
-                          size_t index, const std::function<void()>& schedule_reads, std::string* nested_checks) {
-  ToolResult res;
-  bool back_to_back = run.after_bash && name == "bash";
-  const bool saved = run.after_save && back_to_back;
-  run.after_bash = run.after_save = false;
-  if (std::string no = refuse(name, input); !no.empty()) return {no, true, Value()};  // don't ask to approve what can't work
-  if (std::string problem = check_mcp(name, input); !problem.empty()) {
-    hide_code(problem);
-    if (cancel_->load()) run.stop = true;
-    return {problem, true, Value()};
-  }
-  bool allowed = true;
-  std::string feedback;
-  const auto traits = classify(name, input);
-  std::string ask;
-  if (hooked(HookEvent::PreTool, name)) {
-    back_to_back = false;  // a hook can take a while too
-    if (std::string no = check_call(name, input, ask); !no.empty()) {
-      if (cancel_->load()) run.stop = true;
-      return {"Not run: " + no, true, Value()};
-    }
-  }
-  if (traits.approval || !ask.empty()) {
-    back_to_back = false;  // the user can take any amount of time
-    std::string about = name == "process" ? processes_.about(input) : "";
-    if (!ask.empty()) about += (about.empty() ? "" : "\n") + ask;
-    Frontend::Approval a = fe_->approve(id, name, input, about, feedback);
-    if (a == Frontend::Approval::AllowAlways && ask.empty()) {  // a hook that asks does so each time
-      std::string key = always_key(name, input, cfg_.cwd);
-      if (!key.empty()) always_allow_.insert(key);
-    }
-    allowed = a != Frontend::Approval::Deny;
-  }
-  const bool may_change = allowed && traits.may_change;
-  // Nothing has happened since the save after the last command, but that has to finish before anything does.
-  if (may_change && saved && back_to_back) finish_saving();
-  else if (may_change && !cancel_->load()) save_files("", cancel_);
-  if (cancel_->load()) {
-    run.stop = true;
-    return {"Not run: the user interrupted.", true, Value()};
-  }
-  if (!allowed) {
-    if (feedback.empty()) run.stop = true;  // a plain "no" hands control back
-    return {feedback.empty() ? "The user denied this tool call." : "The user denied this tool call and said: " + feedback,
-            true, Value()};
-  }
-  // On disk first if it may change something, so it's never taken for a call that didn't start. An exec
-  // script's calls are covered by the exec call's own record.
-  if (!nested_checks) save(Value(Object{{"type", "call"}, {"id", id}}), may_change || name == "exec");
-  fe_->tool_running(id);
-  command_calls_ = {};
-  command_calls_.id = id;
-  command_calls_.command = name == "bash" ? tool_summary(name, input) : "";
-  ++tool_executions_;
-  const auto tool_started = std::chrono::steady_clock::now();
-  if (traits.parallel_read && !traits.approval && run.batch->empty() && schedule_reads) schedule_reads();
-  if (name == "exec") {
-    res = run_exec(id, input, run);
-  } else {
-    res = execute(name, input, back_to_back, traits, *run.batch, index, id);
-    // An exec script's own writes aren't in writes_left: the script sees each check as it goes.
-    if (!nested_checks && is_file_write_tool(name))
-      for (const auto& path : tool_paths(ToolContext{cfg_.cwd}, name, input))
-        if (auto it = run.writes_left.find(path); it != run.writes_left.end() && !--it->second) run.writes_left.erase(it);
-    if (cfg_.feedback && is_file_write_tool(name) && (!res.is_error || !res.changes.empty())) {
-      std::vector<std::string> paths;
-      if (name == "apply_patch") {
-        for (const auto& change : res.changes)
-          if (!change.deleted) paths.push_back(change.path);
-      } else paths.push_back(tool_path(ToolContext{cfg_.cwd}, name, input));
-      // Later writes check it, or the end of the response does if they don't run.
-      if (!nested_checks) std::erase_if(paths, [&](const std::string& path) { return run.writes_left.contains(path); });
-      std::vector<std::string> passed;
-      auto diagnostics = feedback_.check_edits(paths, cancel_, &passed);
-      // Say so when a write checks out, or the model tends to spend a call confirming it by hand.
-      if (passed.size() == 1 && paths.size() == 1) res.text += "\nSyntax check passed.";
-      else if (!passed.empty()) {
-        res.text += "\nSyntax checks passed:";
-        for (const auto& path : passed) res.text += " " + visible(path);
-      }
-      if (!diagnostics.empty()) {
-        if (nested_checks) *nested_checks = std::move(diagnostics);
-        else append_note(res, tagged(kNoteTag, diagnostics));
-      }
-    }
-    tool_ms_ += std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tool_started).count();
-  }
-  if (std::string calls = report_calls(); !calls.empty()) append_note(res, calls);
-  if (command_calls_.declined) run.stop = true;  // as for one the model makes itself
-  const bool noted = hooked(HookEvent::PostTool, name);
-  if (noted)  // before the files are saved, so what a hook changes, such as by formatting, is part of the call
-    if (std::string notes = notes_on_call(name, input, res); !notes.empty()) {
-      if (nested_checks) *nested_checks += (nested_checks->empty() ? "" : "\n") + notes;
-      else append_note(res, tagged(kNoteTag, notes));
-    }
-  if (may_change) {
-    save_files_soon(name + " " + tool_summary(name, input));  // even if it was interrupted
-    std::vector<std::string> done = std::move(command_calls_.changes);
-    done.push_back(name + " " + tool_summary(name, input).substr(0, 200) + (res.is_error ? " (failed)" : ""));
-    for (const std::string& what : done) {
-      ++*run.listed;
-      if (*run.listed <= kMaxListed) *run.did += "\n- " + what;
-      else if (*run.listed == kMaxListed + 1) *run.did += "\n- and more";
-    }
-  }
-  run.after_bash = name == "bash" && !noted;
-  run.after_save = may_change;
-  if (cancel_->load()) run.stop = true;
-  return res;
-}
-
 std::string Agent::run_turn(json::Array user_content) {
   if (cfg_.api == Api::OpenAICompletions &&
       std::any_of(user_content.begin(), user_content.end(), [](const Value& b) { return b["type"].as_str() == "image"; })) {
@@ -324,6 +212,9 @@ std::string Agent::run_turn(json::Array user_content) {
   for (const Value& b : user_content)
     if (title.empty()) title = b["text"].as_str().substr(0, 400);
   if (messages_.empty()) start_saving(title);
+  request_.clear();
+  for (const Value& b : user_content)
+    if (const std::string& text = b["text"].as_str(); !text.empty()) request_ += (request_.empty() ? "" : "\n\n") + untagged(text);
 
   turn_ = {messages_.size(), false, {}, context_tokens_, instructions_, undone_, resume_note_, plugins_due_, known_mcp_};
   turn_id_ = Undo::new_turn();
@@ -365,6 +256,7 @@ std::string Agent::run_turn(json::Array user_content) {
   StreamAccumulator acc{StreamCallbacks{}};
   bool answered = false;     // the model has replied to the prompt
   int holds = 0;             // times a plugin's hook had the model go on
+  FinishState finish;
   int follow_ups = 0;        // sent since a reply that got somewhere
   bool new_message = false;  // the last message is one from add_messages() that it hasn't replied to
 
@@ -431,22 +323,41 @@ std::string Agent::run_turn(json::Array user_content) {
       break;
     }
 
+    // What the model meant by names from other harnesses, so that everything from here on sees the tools' own.
+    for (size_t i = 0; i < acc.blocks.size(); ++i)
+      if (Value& b = acc.blocks[i]; b["type"].as_str() == "tool_use" && !acc.input_errors.count(i))
+        b.set("input", canonical_input(b["name"].as_str(), b["input"]));
+
     // An empty message would make the next request fail.
     const bool has_reply = has_answer(acc.blocks);
     if (has_reply || (acc.stop_reason == "pause_turn" && !acc.blocks.empty())) {
       Value reply(Object{{"role", "assistant"}, {"content", Value(Array(acc.blocks.begin(), acc.blocks.end()))}});
       if (cfg_.api != Api::AnthropicMessages) {
         if (cfg_.api == Api::OpenAIResponses) reply.set("items", Value(acc.items));
+        if (!acc.reasoning_field.empty()) reply.set("reasoning_field", acc.reasoning_field);
         reply.set("model", cfg_.model);
       }
       push(std::move(reply));
     }
     if (acc.stop_reason == "pause_turn") continue;
 
-    std::vector<size_t> tool_idx;
-    for (size_t i = 0; i < acc.blocks.size(); ++i)
-      if (acc.blocks[i]["type"].as_str() == "tool_use") tool_idx.push_back(i);
-    if (tool_idx.empty()) {
+    struct Call {
+      size_t block;
+      std::string id, name;
+      Value input;
+    };
+    std::vector<Call> calls;
+    for (size_t i = 0; i < acc.blocks.size(); ++i) {
+      const Value& b = acc.blocks[i];
+      if (b["type"].as_str() != "tool_use") continue;
+      Call call{i, b["id"].as_str(), b["name"].as_str(), b["input"]};
+      std::string tool;
+      Value input;
+      if (!acc.input_errors.count(i) && unwrap_call(call.name, call.input, tool, input))
+        call.name = std::move(tool), call.input = std::move(input);
+      calls.push_back(std::move(call));
+    }
+    if (calls.empty()) {
       // Models sometimes stop after only thinking, or run into the output limit, with the task unfinished.
       // After a wake, saying nothing is a fine answer.
       const bool cut_off = acc.stop_reason == "max_tokens";
@@ -461,7 +372,7 @@ std::string Agent::run_turn(json::Array user_content) {
         stats.stop_reason = "no_reply";
         break;
       }
-      if (acc.stop_reason == "end_turn" && held_by_hooks(holds)) continue;
+      if (acc.stop_reason == "end_turn" && (held_by_hooks(holds) || (!woken_ && held_by_finish_check(did, listed, finish)))) continue;
       stats.stop_reason = acc.stop_reason.empty() ? "error" : acc.stop_reason;
       break;
     }
@@ -469,29 +380,22 @@ std::string Agent::run_turn(json::Array user_content) {
     follow_ups = 0;
     Array results;
     feedback_.begin_batch();
-    ReadBatch batch;
+    CallBatch batch;
     CallRun run{&did, &listed, &batch};
-    for (size_t i : tool_idx) {
-      const Value& b = acc.blocks[i];
-      if (is_file_write_tool(b["name"].as_str()) && !acc.input_errors.count(i))
-        for (const auto& path : tool_paths(ToolContext{cfg_.cwd}, b["name"].as_str(), b["input"])) ++run.writes_left[path];
-    }
+    for (const Call& call : calls)
+      if (is_file_write_tool(call.name) && !acc.input_errors.count(call.block))
+        for (const auto& path : tool_paths(ToolContext{cfg_.cwd}, call.name, call.input)) ++run.writes_left[path];
     bool& stop = run.stop;
-    for (size_t pos = 0; pos < tool_idx.size(); ++pos) {
-      const size_t i = tool_idx[pos];
+    for (size_t pos = 0; pos < calls.size(); ++pos) {
+      const auto& [i, id, name, input] = calls[pos];
       ++tool_attempts_;
-      const Value& b = acc.blocks[i];
-      const std::string& id = b["id"].as_str();
-      std::string mcp_name;
-      Value mcp_input;
-      const bool unwrapped = unwrap_mcp(b["name"].as_str(), b["input"], mcp_name, mcp_input);
-      const std::string& name = unwrapped ? mcp_name : b["name"].as_str();
-      const Value& input = unwrapped ? mcp_input : b["input"];
       ToolResult res;
-      fe_->tool_start(id, name, input);
+      if (!run.shown.count(id)) fe_->tool_start(id, name, input);
 
       std::string not_run;
-      if (stop) {
+      if (batch.has(i)) {
+        // It is running already, alongside an earlier call, so it has a result whatever happened since.
+      } else if (stop) {
         not_run = "Not run: the user interrupted or declined an earlier tool call.";
       } else if (send_now()) {
         not_run = "Not run: the user sent a message first. Read it, then decide whether this is still needed.";
@@ -506,23 +410,17 @@ std::string Agent::run_turn(json::Array user_content) {
         res = {not_run, true, Value()};
         run.after_bash = run.after_save = false;
       } else {
-        // Reads that follow a read run alongside it.
-        auto schedule = [&] {
-          for (size_t j = pos + 1; j < tool_idx.size() && j < pos + ReadBatch::width; ++j) {
-            const size_t next = tool_idx[j];
-            const Value& call = acc.blocks[next];
-            const auto& tool = call["name"].as_str();
-            const auto& args = call["input"];
-            if ((tool != "read_file" && tool != "search" && !is_web_tool(tool)) || acc.input_errors.count(next) || !refuse(tool, args).empty() ||
-                classify(tool, args).approval || hooked(HookEvent::PreTool, tool) || cancel_->load() || send_now() ||
-                !batch.schedule(next, tool, args, ToolContext{cfg_.cwd, cancel_})) break;
-            ++parallel_reads_;
-          }
-        };
-        res = run_call(id, name, input, run, i, schedule);
+        res = run_call(id, name, input, run, i, [&] {
+          std::vector<NextCall> next;
+          for (size_t j = pos + 1; j < calls.size() && !acc.input_errors.count(calls[j].block); ++j)
+            next.push_back({calls[j].block, calls[j].id, calls[j].name, &calls[j].input});
+          return next;
+        });
       }
-      for (const std::string& note : deliver(i == tool_idx.back() ? Boundary::LastToolResult : Boundary::ToolResult))
-        append_note(res, note);
+      // What happened meanwhile is told once all the commands that ran together are done.
+      if (!batch.commands_left())
+        for (const std::string& note : deliver(pos + 1 == calls.size() ? Boundary::LastToolResult : Boundary::ToolResult))
+          append_note(res, note);
       ToolResult shown = res;
       shown.text = untagged(std::move(shown.text));
       fe_->tool_end(id, name, input, shown);
@@ -545,7 +443,9 @@ std::string Agent::run_turn(json::Array user_content) {
       if (log_) save(Value(Object{{"type", "result"}, {"process", processes_.last_id()}, {"block", results.back()}}));
     }
     save(Value(Object{{"type", "results"}}));  // the same as pushing this message
-    messages_.push_back(Value(Object{{"role", "user"}, {"content", Value(std::move(results))}}));
+    Array message{Value(Object{{"role", "user"}, {"content", Value(std::move(results))}})};
+    record(messages_.size(), 0, message);
+    messages_.push_back(std::move(message[0]));
     if (stop) {
       stats.stop_reason = cancel_->load() ? "cancelled" : "denied";
       break;
@@ -561,6 +461,7 @@ std::string Agent::run_turn(json::Array user_content) {
   // With a ChatGPT plan nothing is paid for each request, so a price would mislead.
   if (cost_ > cost_before && unpriced_requests_ == unpriced_before && cfg_.provider != "chatgpt") stats.cost = cost_ - cost_before;
   fe_->turn_end(stats);
+  write_trajectory(true);
   finish_saving();
   if (!processes_.list().empty()) save_files("background processes", nullptr);
   if (!changed_.empty()) {

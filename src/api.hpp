@@ -39,9 +39,12 @@ struct CompletionsOptions {
   std::string system_role = "system";
   bool stream_usage = true;
   bool reasoning_effort = false;
-  bool reasoning_replay = false;  // replay reasoning_content alongside tool calls, as DeepSeek requires
+  // Send a model its own earlier reasoning with the replies it wrote. Without it, the model works the same things
+  // out again on every request. Turned off for the session if the server refuses it.
+  bool reasoning_replay = true;
   // Effort levels the service names differently, such as {"medium", "high"} where it has no medium.
   std::vector<std::pair<std::string, std::string>> effort_aliases;
+  std::string reasoning_field;  // where to put it (see kReasoningFields); "": the field it came in
 };
 
 // What an anthropic-messages request may carry. Anthropic's own API takes all of it; other services that

@@ -322,8 +322,9 @@ benchmark shows it helps.
 - [ ] Undo file changes when forking (needs F5 checkpoints)
 - [ ] Delete old sessions: a command, and a limit on age or size
 - [x] Context management: on-demand compaction only (beta `compact-2026-09-04`), since threshold compaction can't
-      run once the history has an on-demand summary. At 50% of the model's context window (150K tokens if it isn't known;
-      `--compact-at`/`PIKACHU_COMPACT_AT` sets another share or a number of tokens; the window is from `PIKACHU_CONTEXT_WINDOW`,
+      run once the history has an on-demand summary. At 50% of the model's context window, at most 225K tokens and 5/6 of the
+      length from which the model's prices go up (150K tokens if the window isn't known;
+      `--compact-at`/`PIKACHU_COMPACT_AT` sets another share or a number of tokens instead; the window is from `PIKACHU_CONTEXT_WINDOW`,
       models.json or the catalog, or learned from a "too long" error that states it, until the model changes),
       or if a request turns out to be too
       long, pikachu summarizes everything before the model's latest reply. That is exactly what an earlier request
@@ -346,9 +347,9 @@ benchmark shows it helps.
       fold to just the log path. A `read_file` result becomes a path and available line range and the file can be
       read again in full. At 80% of the automatic compaction threshold, savings of 2,500 tokens suffice. pikachu notes are
       dropped, instructions kept whole. Done with splice records, before compaction is checked, when the cache is
-      cold (expired, `none`, or already broken) and it saves 2,500+ tokens, or when warm with 12+ candidates,
-      10,000+ tokens and 18 requests since the last fold, if read × saved × clamp(0.35 × requests, 8, 20) >
-      1.6 × (write − read) × the tokens from the first folded message on
+      cold (expired, `none`, or already broken) and it saves 2,500+ tokens, or when warm with 6+ candidates,
+      4,000+ tokens and 8 requests since the last fold, if read × saved × 25 (the requests still to come, on average) >
+      1.6 × (write − read) × the tokens from the first folded message on. `read` is the model's cache price
 - [x] A repeated `read_file` of unchanged lines sends only pikachu's "Not shown again" note, not the lines as well
       (`Feedback::repeated`). A read such a note points back at isn't folded, and after compaction a kept note
       says the lines were summarized and to read them again
@@ -374,7 +375,19 @@ benchmark shows it helps.
 
 - [ ] `grep` (built-in, ripgrep-like: gitignore-aware, parallel, mmap) and `glob`
 - [ ] `ls` / tree view respecting .gitignore
-- [ ] `multi_edit` (several edits to one file, atomic) and `apply_patch` (unified diff)
+- [x] `edit_file(path, edits)`: several exact replacements in one file, all or none, each found in the file as it was.
+      Overlaps are refused, and every edit that doesn't apply is explained at once
+- [ ] Finish check (`--finish-check`, off by default; built, not yet shown to help): before a turn that changed something ends, a child agent that can only
+      read compares the result with the words of the request, and what it finds goes back to the model, at most twice
+- [x] Run records (`--atif`, `atif.cpp`): ATIF 1.7, fed by every change to the history (`Agent::record`), written whole after each
+      step. A summary is added as a step of its own; what it replaced stays
+- [x] Model profiles (`model_profile.cpp`): one table for what suits a model, found by its name whichever provider serves it:
+      how it edits, how much of a long output it is shown and what its cached input usually costs
+- [x] A small core of tools per model (`choose_tools`): GPT models edit with `apply_patch` and get `exec`, others edit with
+      `edit_file`. The rest go through `more_tools`, one definition that lists their signatures, so they cost a line each
+- [x] Forgiving input (`canonical_input`): other harnesses' argument names and units are converted before anything else sees
+      a call. Missing arguments are answered with the whole signature, unknown ones are reported, and a folder argument that
+      `bash` would ignore stops the command
 - [x] Write safety: `write_file` refuses to replace a non-empty file unless all of it has been read, in one or
       more parts, and it hasn't changed since. This is checked before approval and again before writing. Edits
       don't count as reading, and an edit after a partial read starts it over. So does compaction, or removing
@@ -388,8 +401,8 @@ benchmark shows it helps.
 - [x] `edit_file` treats `\n` and `\r\n` as equal when matching and keeps the line endings at each match.
       Ambiguous edits report a count and up to 12 line numbers. Misses may include a candidate diff.
       Neither case writes to disk. `write_file` writes exactly what it is given.
-- [x] Write results confirm themselves: line counts for `write_file` and each `apply_patch` file, the line of an
-      `edit_file` replacement, and "Syntax check passed" when a checker ran clean, so the model needn't re-check
+- [x] Write results confirm themselves: line counts for `write_file` and each `apply_patch` file, the changed lines of
+      an `edit_file` call, and "Syntax check passed" when a checker ran clean, so the model needn't re-check
       with `wc` or `tail`. The prompt says when `exec` beats individual tools: when the next steps are already known.
 - [x] `apply_patch(patch)`: many files in one call, in Codex's patch format (Add / Update with optional Move / Delete
       sections, `@@` hunks with ` `, `-`, `+` lines, `*** End of File`, an optional heredoc wrapper). Lines are found
@@ -398,7 +411,9 @@ benchmark shows it helps.
       unchanged right before it is written, so a patch that doesn't apply writes nothing; if a write fails midway, the
       result lists what was already changed. Adds over an existing file get the `write_file` guard. Approvals, always-allow,
       team file scopes, `AGENTS.md` loading, the read ledger and syntax checks treat every file it names
-- [x] The model can group independent calls or make them separately. Up to four reads and searches can overlap.
+- [x] The model can group independent calls or make them separately. Up to four reads (read-only commands included) or
+      eight commands overlap. Reads and commands don't mix, and a command that looks like a step for others keeps its
+      place (`is_setup_command`). Commands that run together are observed, saved for undo and reported as one.
       Responses Lite accepts one top-level call. The Responses API request omits reasoning summaries and retains
       the selected effort and encrypted reasoning replay.
 - [x] Fewer output tokens: where the Responses API takes custom tools (OpenAI's GPT-5 on), `apply_patch` and `exec` are
@@ -407,7 +422,7 @@ benchmark shows it helps.
       checks show the model only failures and the check that clears one. The prompt asks for small in-place hunks
 - [x] `exec(code)` runs QuickJS without direct filesystem, network or process access. Each tool call goes through
       refusal, approval, undo and feedback. A declined call stops the script. `Promise.all` can overlap independent
-      reads and searches. `store` and `load` persist between scripts. The result includes `text()` output, a list
+      reads, searches and commands. `store` and `load` persist between scripts. The result includes `text()` output, a list
       of calls and edit diagnostics even when the script omits them.
 - [x] Long-running and interactive commands, with one extra tool. `bash(command, wait_ms, tty)` returns when the
       command ends or its wait does; then it keeps running as a numbered process. `process(id, input, wait_ms,
@@ -421,7 +436,8 @@ benchmark shows it helps.
         emulator, so no full-screen programs. pikachu refuses lines that the terminal would silently cut short.
       - Outside a terminal too, escape sequences go and a line redrawn with `\r` keeps its final state (`\r\n` stays).
         Three or more identical lines become the line and a count, when that is shorter. Past 10,000 characters the
-        result keeps the first and last 5,000 (the end starting at a line), plus up to 40 distinct lines (2,500
+        result keeps the first and last 5,000 (the end starting at a line; twice as much for the open models in
+        `model_profile.cpp`), plus up to 40 distinct lines (2,500
         characters) from the middle that mention an error, failure, warning, panic, exception or traceback.
       - Output past 10,000 characters, and all output of processes, is saved in a private temporary folder: the
         first 16 MB, then the most recent 1 MB. Logs are kept for running processes and the last 20 that ended,

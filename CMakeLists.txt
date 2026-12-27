@@ -34,7 +34,13 @@ add_library(axcore STATIC
   src/agent_exec.cpp
   src/discovery.cpp
   src/regex_search.cpp
-  src/read_batch.cpp
+  src/call_batch.cpp
+  src/edit_file.cpp
+  src/tool_args.cpp
+  src/model_profile.cpp
+  src/system_prompt.cpp
+  src/tool_catalog.cpp
+  src/usage.cpp
   src/file_io.cpp
   src/defaults.cpp
   src/run_process.cpp
@@ -52,6 +58,10 @@ add_library(axcore STATIC
   src/agent_mcp.cpp
   src/agent_request.cpp
   src/agent_turn.cpp
+  src/agent_call.cpp
+  src/agent_finish.cpp
+  src/atif.cpp
+  src/finish_check.cpp
   src/agent_warming.cpp
   src/agent_feedback.cpp
   src/agent_team.cpp
@@ -237,6 +247,12 @@ add_test(NAME approvals COMMAND approval_tests)
 add_executable(patch_tests tests/test_patch.cpp)
 target_link_libraries(patch_tests PRIVATE axcore)
 add_test(NAME patch COMMAND patch_tests)
+add_executable(tool_layer_tests tests/test_tool_layer.cpp)
+target_link_libraries(tool_layer_tests PRIVATE axcore)
+add_test(NAME tool_layer COMMAND tool_layer_tests)
+add_executable(finish_check_tests tests/test_finish_check.cpp)
+target_link_libraries(finish_check_tests PRIVATE axcore)
+add_test(NAME finish_check COMMAND finish_check_tests)
 add_executable(script_tests tests/test_script.cpp)
 target_link_libraries(script_tests PRIVATE axcore)
 add_test(NAME script COMMAND script_tests)
@@ -287,6 +303,12 @@ if(Python3_FOUND)
   # against a full listing (PIKACHU_WATCH_VERIFY aborts pikachu on a mismatch).
   add_test(NAME feedback_integration_watch COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/feedback_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(feedback_integration_watch PROPERTIES TIMEOUT 90 ENVIRONMENT "PIKACHU_TEST_GIT=1;PIKACHU_WATCH_VERIFY=1")
+  add_test(NAME tool_layer_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/tool_layer_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(tool_layer_integration PROPERTIES TIMEOUT 120)
+  add_test(NAME finish_check_integration COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/finish_check_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(finish_check_integration PROPERTIES TIMEOUT 120)
+  add_test(NAME atif COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/atif_test.py $<TARGET_FILE:pikachu>)
+  set_tests_properties(atif PROPERTIES TIMEOUT 120)
   add_test(NAME wake COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/wake_test.py $<TARGET_FILE:pikachu>)
   set_tests_properties(wake PROPERTIES TIMEOUT 120)
   add_test(NAME websocket COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/e2e/websocket_test.py $<TARGET_FILE:pikachu>)

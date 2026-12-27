@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "approvals.hpp"
+#include "atif.hpp"
 #include "compaction.hpp"
 #include "catalog.hpp"
 #include "api.hpp"
@@ -41,10 +42,9 @@ class PluginSet;
 class HookRunner;
 struct HookOutcome;
 enum class HookEvent;
-class ReadBatch;
+class CallBatch;
 struct ToolTraits {
   bool may_change = true;
-  bool parallel_read = false;
   bool approval = true;
 };
 struct TeamConfig;
@@ -82,6 +82,8 @@ struct Config {
   bool watch = true;           // bring change reports up to date from a native file watcher (macOS)
   bool wakes = false;          // offer the wake tool and let events start turns (interactive terminal only)
   bool leave_running = false;  // processes outlive this run (a single prompt), and the model is told so
+  bool finish_check = false;   // have a reviewer compare the result with the request before a turn ends (finish_check.hpp)
+  std::string finish_check_model;  // the reviewer's, from the same provider; "": the session's own
   int max_wakes = 5;           // woken turns in a row without a message from the user
   bool instructions = true;    // load AGENTS.md files
   bool save = false;           // save conversations, so they can be resumed
@@ -91,6 +93,7 @@ struct Config {
   std::string base_url = "https://api.anthropic.com";
   std::string api_key;         // x-api-key, or a bearer token for the Responses API
   std::string auth_token;      // Authorization: Bearer (OAuth)
+  std::string trajectory;  // a file to record the run in, for benchmarks; see atif.hpp. "" for none
   std::string usage_log;       // a JSON line per model request is appended here ("" for none)
   int64_t context_window = 0;  // the model's, in tokens; 0 for the catalog's, or what a "too long" error says
   // How long the prompt cache should last: "short" (the provider's default), "long" (Anthropic's 1 hour, OpenAI's
@@ -138,6 +141,9 @@ class Frontend {
   virtual Approval approve(const std::string& id, const std::string& name, const json::Value& input,
                            const std::string& about, std::string& feedback) = 0;
   virtual void tool_running(const std::string& id) { (void)id; }
+  // Whether several calls can be shown running at once. If not, a call that runs alongside another is only shown, from
+  // start to end, when its turn comes.
+  virtual bool shows_overlap() const { return false; }
   // How far the model is with writing a tool call, such as a file's lines. Several times a second.
   virtual void tool_writing(const Writing& progress) { (void)progress; }
   // More of what a running command prints, as plain text. From any thread, and it mustn't wait for the agent's.
@@ -289,6 +295,7 @@ class Agent {
   std::string report_calls();  // what the last command did with MCP tools, for the model
   void shorten(ToolResult& result);               // saves what is too long
   bool prepare_tools();  // false if cancelled while MCP servers connect
+  json::Array own_tools() const;  // definitions of pikachu's own tools that this agent may use
   std::string build_body(size_t count, bool compact_now, bool warm = false);
   bool starts_with_summary() const;
   size_t unaccepted() const;  // index of the first message the API hasn't replied to
@@ -304,7 +311,7 @@ class Agent {
   void append_feedback_state();
   bool feedback_pending_ = false;
   std::string saved_feedback_;
-  int64_t tool_attempts_ = 0, tool_executions_ = 0, parallel_reads_ = 0, tool_ms_ = 0;
+  int64_t tool_attempts_ = 0, tool_executions_ = 0, parallel_reads_ = 0, parallel_commands_ = 0, tool_ms_ = 0;
   struct RequestTiming {
     std::chrono::steady_clock::time_point start;
     int64_t first_delta = -1, first_text = -1, first_tool = -1;
@@ -313,23 +320,36 @@ class Agent {
           std::chrono::steady_clock::now() - start).count();
     }
   } timing_;
-  ToolResult execute(const std::string& name, const json::Value& input, bool back_to_back,
-                     const ToolTraits& traits, ReadBatch& batch, size_t index, const std::string& id);
+  // start_next starts the calls that run alongside this one, once what they could change has been looked at.
+  ToolResult execute(const std::string& name, const json::Value& input, bool back_to_back, const ToolTraits& traits,
+                     CallBatch& batch, size_t index, const std::string& id, const std::function<void()>& start_next);
   // The tool calls of one model response, run in order; an exec script's calls share its caller's.
   struct CallRun {
     std::string* did;     // what tools may have changed this turn, in case it has to be undone
     size_t* listed;       // how many of those
-    ReadBatch* batch;     // reads running alongside
+    CallBatch* batch;     // calls running alongside
+    std::set<std::string> shown;  // ids of those that the user has been shown already
+    std::string unsaved;  // what calls that ran together did, until the files are saved after the last of them
     bool stop = false;    // the user interrupted or declined: run nothing more
     bool after_bash = false, after_save = false;  // the last call ran bash, and the files were saved after it
     // Writes still to come in this response, by path. A file is syntax-checked after its last one, so the
     // model never sees an error that a later call in the same response fixes.
     std::map<std::string, size_t> writes_left;
   };
-  // One call, as the model made it: refusals, approval, undo, the tool and feedback. schedule_reads may
-  // start the reads that follow a read.
+  // A call the model has made after the one that is running.
+  struct NextCall {
+    size_t index;
+    std::string id, name;
+    const json::Value* input;
+  };
+  using NextCalls = std::function<std::vector<NextCall>()>;
+  // One call, as the model made it: refusals, approval, undo, the tool and feedback. `next` gives the calls after it,
+  // so that those that can run alongside it do. See agent_call.cpp.
   ToolResult run_call(const std::string& id, const std::string& name, const json::Value& input, CallRun& run,
-                      size_t index, const std::function<void()>& schedule_reads = {}, std::string* nested_checks = nullptr);
+                      size_t index, const NextCalls& next = {}, std::string* nested_checks = nullptr);
+  void start_alongside(const std::string& name, const json::Value& input, CallRun& run, const std::vector<NextCall>& next,
+                       bool nested);
+  ToolContext command_context();  // for bash, except for what only one command at a time can have
   // The `exec` tool: a script whose tools.<name>(...) calls each go through run_call. See agent_exec.cpp.
   ToolResult run_exec(const std::string& id, const json::Value& input, CallRun& run);
   json::Object script_store_;  // what exec scripts store() for later ones
@@ -345,6 +365,13 @@ class Agent {
   bool accept_message(const std::string& text, std::string& notes);
   bool accept_prompt(const json::Array& content, std::string& notes);
   bool held_by_hooks(int& holds);  // the model is done, but a hook has it go on
+  struct FinishState {
+    int checks = 0;      // reviews made in this turn
+    size_t changes = 0;  // calls that may have changed something, as of the last one
+  };
+  // The model is done, but a reviewer finds that something the user asked for is missing. See agent_finish.cpp.
+  bool held_by_finish_check(const std::string& did, size_t changes, FinishState& state);
+  std::string request_;  // all the user has asked for in this turn, for the finish check
   void go_on(const std::string& note);
   void follow_up(bool cut_off, int n, int most);  // asks the model to go on after a reply that stopped short
   std::string report(const Instructions::Loaded& loaded);  // tells the user; returns the text, tagged
@@ -368,6 +395,7 @@ class Agent {
   json::Value tools_;  // frozen at the first request so the prompt cache holds
   bool tools_ready_ = false;
   bool mcp_on_demand_ = false;  // MCP tools are used through `mcp`, and aren't in tools_
+  std::set<std::string> on_demand_;  // tools of pikachu's own that are used through more_tools
   // What the model knows about them. Definitions in what it hasn't replied to yet don't count,
   // because calls in the same reply were written before it saw them.
   struct KnownMcp {
@@ -406,6 +434,7 @@ class Agent {
   int priced_requests_ = 0, unpriced_requests_ = 0;
   bool wants_summaries() const;  // whether to ask for reasoning summaries (Responses API)
   bool summaries_refused_ = false;
+  bool reasoning_refused_ = false;  // the server doesn't take a model's earlier reasoning (Chat Completions)
   // Records a request's usage (log file, cache check). `ok` if the reply came in whole.
   void note_usage(const Usage& u, bool compact_now, bool ok, long status, size_t bytes, int64_t elapsed_ms);
   void check_settings();  // warns if a change to the model or effort will make the next request miss the cache
@@ -435,6 +464,10 @@ class Agent {
   void log_usage(const Usage& u, const char* kind, bool ok, long status, size_t bytes, int64_t elapsed_ms);
   std::string code_;     // see tagged()
   std::unique_ptr<SessionLog> log_;
+  std::unique_ptr<Trajectory> trajectory_;
+  // Records a change to the history that is about to be made; see Trajectory::changed.
+  void record(size_t at, size_t remove, const json::Array& add);
+  void write_trajectory(bool now);
   bool cannot_save_ = false;  // so it isn't tried again, or reported again, in this conversation
   bool resumed_ = false;
   std::vector<Attachment> attachments_;

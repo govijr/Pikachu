@@ -16,6 +16,7 @@
 #include <tuple>
 
 #include "rpc.hpp"
+#include "tool_catalog.hpp"
 #include "tools.hpp"
 #include "tags.hpp"
 
@@ -316,7 +317,7 @@ void follow(const Value& r, int64_t start, const std::string& code, Chat& chat) 
         Value input = b["input"];
         std::string tool;
         Value tool_input;
-        if (unwrap_mcp(name, input, tool, tool_input)) {
+        if (unwrap_call(name, input, tool, tool_input)) {
           name = std::move(tool);
           input = std::move(tool_input);
         }

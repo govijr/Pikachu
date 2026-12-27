@@ -172,6 +172,14 @@ def on_terminal(script, answers, args=("--no-save",)):
 CALL = '"$PIKACHU_BIN" mcp call '
 
 
+def test_alongside_another():
+    """Calls are answered for one command at a time: the first of those that run together."""
+    with open(f"{ws}/call.sh", "w") as f: f.write('"$PIKACHU_BIN" mcp call mcp__s__text\n')
+    api, out, code = run([[["mcp", {"action": "describe", "tool": "mcp__s__text"}]], [bash("sh call.sh"), bash("sh call.sh; true")], "done"], "-y", "--no-save")
+    first, second = api.results()[-2:]
+    check("two é" in first and "Make it the only command of a reply" in second, "the others are told how to go about it", first + second + out)
+
+
 def test_filtering():
     script = CALL + """mcp__s__issues > all.json
 "$PY" - <<'E'
@@ -429,7 +437,7 @@ def test_editors():
 with tempfile.TemporaryDirectory() as base:
     base = os.path.realpath(base)
     tests = [test_filtering, test_output, test_definitions, test_approvals, test_only_while_waiting, test_keys, test_parallel,
-             test_stopping, test_undo, test_untrusted, test_editors]
+             test_alongside_another, test_stopping, test_undo, test_untrusted, test_editors]
     for n, test in enumerate(tests):
         if len(sys.argv) > 2 and test.__name__ not in sys.argv[2:]:
             continue

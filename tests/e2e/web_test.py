@@ -72,7 +72,9 @@ def results(body):
             for b in body["messages"][-1]["content"] if b["type"] == "tool_result"]
 
 
-def names(body): return {t["name"] for t in body["tools"]}
+def names(body):
+    """The tools a model has: its own, and those that more_tools calls."""
+    return {n for t in body["tools"] for n in [t["name"], *t["input_schema"]["properties"].get("tool", {}).get("enum", [])]}
 
 
 SEARCH = ["web_search", {"query": "docs"}]

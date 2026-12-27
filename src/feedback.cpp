@@ -87,6 +87,7 @@ void Feedback::clear() {
 void Feedback::before(const std::string& name, const json::Value& input, bool notes, bool back_to_back,
                       bool mutating, const std::atomic<bool>* cancel) {
   ObservationTimer timer{metrics_.observation_ms};
+  joined_ = false;
   pending_stale_ = ledger_.take_stale();
   // A stale read means something did change in between: report it as that, not as this command's change.
   observer_.begin(back_to_back && pending_stale_.empty());
@@ -99,8 +100,13 @@ void Feedback::before(const std::string& name, const json::Value& input, bool no
   }
 }
 
-void Feedback::after(const std::string& name, const json::Value& input, ToolResult& result,
-                     const std::atomic<bool>* cancel, bool with_notes, bool defer_checks) {
+void Feedback::join(const std::string& name) {
+  joined_ = true;
+  bus_.begin_call(name);
+}
+
+void Feedback::after(const std::string& name, const json::Value& input, ToolResult& result, const std::atomic<bool>* cancel,
+                     bool with_notes, bool defer_checks, bool others_run) {
   ObservationTimer timer{metrics_.observation_ms};
   if (!defer_checks) begin_batch();
   NoteSink notes;
@@ -126,7 +132,7 @@ void Feedback::after(const std::string& name, const json::Value& input, ToolResu
         observer_.mark(c.path);
       }
     }
-  } else if (observer_.is_open()) {
+  } else if (observer_.is_open() && !others_run) {
     add_changes(name, notes, cancel);
   }
 
@@ -159,8 +165,8 @@ void Feedback::add_changes(const std::string& name, NoteSink& notes, const std::
   add(cs.created, "new");  // created, or no longer ignored
   add(cs.deleted, "deleted");
   touched_reads_.clear();
-  std::string note = "[pikachu] " + std::to_string(total) + " file" + (total == 1 ? "" : "s") + " changed while this " +
-                     (name == "bash" ? "command" : "call") + " ran" + (seen.reused ? " or just before it" : "") + ": " +
+  std::string note = "[pikachu] " + std::to_string(total) + " file" + (total == 1 ? "" : "s") + " changed while " +
+                     (joined_ ? "these commands" : name == "bash" ? "this command" : "this call") + " ran" + (seen.reused ? " or just before it" : "") + ": " +
                      paths_note(items);
   if (total > items.size()) note += ", and " + std::to_string(total - items.size()) + " more";
   notes.add(NoteKind::Changes, std::move(note));

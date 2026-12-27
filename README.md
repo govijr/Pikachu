@@ -141,10 +141,29 @@ See [configuring providers](docs/providers.md) and the [example configuration](e
 account. Requests count towards your plan's limits. pikachu never reads Codex's own sign-in. The session is in
 `~/.pikachu/chatgpt.json`, which only you can read. `pikachu logout` revokes and deletes it.
 
+### Tools
+
+Every request carries the definitions of the model's tools, so a model gets a small core: `read_file`, `write_file`,
+`bash`, `process`, and the way of editing it is best with. That is `apply_patch` for GPT models, which also get `exec`,
+and `edit_file` for all others. The rest (`search`, `web_search`, `web_fetch`, and `exec` for other models) share one tool,
+`more_tools`, which says in a line each what they are for and calls them. They are approved and shown under their own names.
+
+Independent calls in one reply run at the same time: up to four reads (files, searches, web pages and read-only commands),
+or up to eight commands. A command that may prepare something for the next one keeps its place: git changes, making,
+moving or deleting files, installs, builds, and anything that writes its output to a file. So does everything after an edit,
+and any call that needs approval. Results come back in the order of the calls. Files changed by commands that ran together
+are reported once, with the last of them, and one undo takes them all back.
+
+Argument names from other harnesses work too, such as `file_path`, `cmd` and `old_string` next to `path`, or a `timeout`
+in seconds. A call that lacks something is answered with everything the tool takes, and an argument the tool doesn't have
+is never ignored in silence.
+
 ### Editing files
 
-`edit_file` replaces one exact string. If several matches exist, it reports the count and line numbers.
-If no match exists, it can suggest a nearby line and show the first difference. Suggestions never change files.
+`edit_file` makes any number of exact replacements in one file, all or none. Each is looked up in the file as it was. If one
+has several matches, it reports the count and line numbers. If it has none, it can suggest a nearby line and show the first
+difference. Suggestions never change files. The result shows the changed lines, numbered as they are now, so there is no
+need to read the file again.
 `write_file` writes one whole file. `apply_patch` changes many files in one
 call, in the patch format OpenAI's Codex uses (`*** Begin Patch`, then `*** Add File:`, `*** Update File:` with an
 optional `*** Move to:`, or `*** Delete File:` sections, then `*** End Patch`). Lines are found as Codex finds them:
@@ -158,8 +177,8 @@ Pikachu skips reasoning summaries on the Responses API while keeping the selecte
 ### Chaining steps with exec
 
 `exec` runs a short JavaScript script, so dependent steps such as patching, building and testing can share one
-model round trip. Independent reads and searches can overlap with
-`await Promise.all([tools.read_file("main.cpp"), tools.search("parse")])`. A write waits for earlier reads.
+model round trip. Independent reads, searches and commands can overlap with
+`await Promise.all([tools.bash("npm test"), tools.bash("npm run lint")])`. A write waits for earlier calls.
 Scripts call
 `tools.<name>(input)`, which returns `{output, ok}` (commands also give `exit_code`, or `process` if still running).
 `bash`, `read_file`, `apply_patch` and `search` also take a plain string, and `exec_command` is another name for
@@ -169,6 +188,24 @@ and `load(key)` keep JSON values between scripts, and `exit()` ends one early. T
 (`-DPIKACHU_EXEC=OFF` leaves it out). It has no file system, network or processes: a script only reaches the machine
 through tools. Each call is approved, snapshotted for undo, checked and shown like one the model made itself. If the
 user declines a call, the script stops. JavaScript may run for 30 seconds, not counting time in tools.
+
+### Recording a run
+
+`--atif <file>` records a run as it goes: what the model was told, what it thought, said and called, what came back, and each
+request's tokens and cost, in the [ATIF](https://www.harborframework.com/docs/agents/trajectory-format) format that benchmarks
+read. The file is complete after every step, so a run that is killed has one too. Images are only mentioned, and what child
+agents do is left out.
+
+### Checking the result against the request
+
+With `--finish-check` (or `PIKACHU_FINISH_CHECK=on`), a turn that changed something doesn't end on the model's word alone.
+A reviewer with a fresh context gets your request word for word, the calls that were made and the model's reply. It can
+read files and run commands that only read, and says which of the request's words aren't met. The model then has to show
+who is right, fix what is wrong and finish again. That happens at most twice in a turn, and a check that fails or answers
+unclearly never holds up a turn. The reviewer uses the same model, or another from the same provider with
+`--finish-check-model` (or `PIKACHU_FINISH_CHECK_MODEL`), and its requests are in the usage log under the role `finish-check`. It is an experiment, and off by default: in a first small trial it about doubled the cost, and the model's
+own reviewer mostly missed what the model had missed. A much dearer model as the reviewer found one real mistake in five
+tasks, and made them cost nine times as much.
 
 ### Feedback on tool results
 
@@ -450,7 +487,8 @@ patch, every file it names must be one). Files outside it
   one miss. `~/.pikachu/usage.jsonl` records token counts (`reasoning` is the part of `output` spent thinking, where the API reports it), request bytes, elapsed milliseconds, and cache and preview
   settings. Reply records include `first_delta_ms`, `first_text_ms` and `first_tool_ms` when observed. These measure
   time from the start of that HTTP attempt to the first corresponding callback. `tool_ms` measures cumulative
-  execution time including waits, excluding approvals. `parallel_reads` counts reads dispatched to workers.
+  execution time including waits, excluding approvals. `parallel_reads` and `parallel_commands` count those that
+  ran alongside another.
   `cost_usd` is what the request costs at the provider's list prices, for models priced in `src/catalog.cpp`
   (it is left out for other models). Set `PIKACHU_USAGE_LOG` to another file, or to `off`. ACP clients get the token counts with each prompt's response.
 - Prompt caching follows a catalog of providers and models (`src/catalog.cpp`), since each one asks for it
@@ -474,12 +512,15 @@ patch, every file it names must be one). Files outside it
   Folding can start at 80% of the automatic compaction threshold when it saves at least 2,500 tokens.
   It also happens when the prompt cache has expired (or there is none) and
   that saves 2,500 tokens per request, or, with the cache warm, when the tokens saved over the next requests clearly
-  outweigh rewriting the cache from the first folded result (12+ results, 10,000+ tokens, at most every 18
-  requests). Folded results never change again, so they stay cached. `PIKACHU_FOLD_RESULTS=off` turns it off.
-- Automatic compaction starts at 50% of the model's context window, or at 150,000 tokens if the window isn't known.
-  `--compact-at` or `PIKACHU_COMPACT_AT` changes it: a share such as `70%`, or a number of tokens such as `300000` (kept
-  under 95% of a known window). The window comes from `PIKACHU_CONTEXT_WINDOW`, else `models.json` or the catalog, else a
-  "too long" error that states it, so pikachu compacts before reaching it again.
+  outweigh rewriting the cache from the first folded result (6+ results, 4,000+ tokens, at most every 8
+  requests). What re-reading costs comes from the model's cache price, which `price` in `models.json` can set.
+  Folded results never change again, so they stay cached. `PIKACHU_FOLD_RESULTS=off` turns it off.
+- Automatic compaction starts at 50% of the model's context window and at 225,000 tokens at the latest, or at 150,000
+  if the window isn't known. For a model that charges more for long prompts, it starts before they get that long (at
+  about 83,000 tokens for Claude Haiku 5.5). `--compact-at` or `PIKACHU_COMPACT_AT` replaces all of that: a share such
+  as `70%`, or a number of tokens such as `300000` (kept under 95% of a known window). The window comes from
+  `PIKACHU_CONTEXT_WINDOW`, else `models.json` or the catalog, else a "too long" error that states it, so pikachu
+  compacts before reaching it again.
 - The `search` tool finds literal text, files or likely declarations in the workspace. Mode `regex` uses
   ripgrep (`rg` on PATH) with the same workspace limits. For example,
   `{"mode":"symbols","query":"StreamAccumulator","glob":"src/*.cpp"}` returns matching lines grouped by path.
@@ -497,14 +538,15 @@ patch, every file it names must be one). Files outside it
   that calls return are shown to the model with the script's result.
 - Up to four consecutive reads and searches can run together, including inside `exec`.
   Calls needing approval run separately. Feedback, history and tool results keep their original order.
-- Model requests keep up to two distinct recent tool images within a combined 10 million base64 characters.
-  Duplicate and older images become text markers. Saved session results retain the original images.
+- Model requests carry up to 20 distinct images from tools, within a combined 10 million base64 characters. Past that, the
+  oldest are left out until 10 remain, and an image that is still shown isn't sent twice; text markers say so. Saved
+  session results retain the original images.
   Text-only Chat Completions models receive a text marker for every tool image.
 - The pixel interface shows the first reply fragment at the next frame and batches subsequent fragments for
   up to 12 ms between frames. Other events flush queued text in order.
 - To limit repeated context, `read_file`
   shows 600 lines (or 40,000 characters) unless asked for more, command output loses color codes and progress redraws,
-  runs of identical lines become one line and a count, output over 10,000 characters keeps its start, its end and
+  runs of identical lines become one line and a count, output over 10,000 characters (20,000 for open models it knows) keeps its start, its end and
   the lines between that mention errors or warnings, with the rest in a log file, and lines the model already read from a file that hasn't changed since aren't
   shown again (asking twice in a row shows them).
 - Compact previews keep the start and end of large recognized build logs, error and warning lines from the
@@ -735,10 +777,17 @@ The macOS build links system libcurl, zlib, libc++ and macOS frameworks. QuickJS
 | `src/ssh.cpp`, `src/ssh_scripts.cpp` | `pikachu ssh`: the connection, and the scripts that run on the server |
 | `src/relay.cpp`, `src/relay_tunnel.cpp` | Pass on a server's model requests, adding the credentials here |
 | `src/web.cpp` | `web_search` and `web_fetch`, and the search service behind them |
-| `src/tools.cpp`, `src/discovery.cpp` | Local tools, workspace search, outlines and symbol reads |
+| `src/tool_catalog.cpp` | Tool definitions, which of them each model gets, and `more_tools` |
+| `src/tool_args.cpp` | Argument names from other harnesses, and what is wrong with an input |
+| `src/tools.cpp`, `src/edit_file.cpp`, `src/discovery.cpp` | Local tools, edits, workspace search, outlines and symbol reads |
+| `src/model_profile.cpp`, `src/system_prompt.cpp` | What suits each model: how it edits, how much output it is shown, what its cached input costs. And the system prompt |
+| `src/atif.cpp` | `--atif`: a run recorded for benchmarks |
+| `src/finish_check.cpp`, `src/agent_finish.cpp` | The finish check: what the reviewer is asked, and running it |
+| `src/agent_call.cpp` | One tool call: refusals, approval, undo, feedback, and starting the calls that run alongside it |
 | `src/patch.cpp` | `apply_patch`: parses Codex-format patches, finds their lines, applies all files or none |
 | `src/script.cpp`, `src/agent_exec.cpp` | `exec`: the QuickJS sandbox, and running each call a script makes as a normal tool call |
-| `src/read_batch.cpp`, `src/image_context.cpp` | Parallel file reads and request-specific image selection |
+| `src/call_batch.cpp` | Which calls can run at the same time, and running them |
+| `src/image_context.cpp` | Request-specific image selection |
 | `src/rpc.cpp` | Child processes + newline-delimited JSON-RPC peer (shared by MCP and ACP) |
 | `src/mcp_catalog.cpp` | What the model is told about MCP tools: the list, search and definitions |
 | `src/mcp.cpp` | MCP client: config, stdio + Streamable HTTP, dual-version lifecycle, tool bridging |

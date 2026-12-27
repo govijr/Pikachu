@@ -47,6 +47,25 @@ static void test_conversion() {
     {"type":"text","text":"Fix it"}]}])").items();
   CHECK(completions_body(req, "SYSTEM", tools, notes, 1)["messages"].at(1)["content"].as_str() == "<pikachu-note>n</pikachu-note>\n\nFix it");
 
+  // A model gets its earlier reasoning back everywhere, in the field it came in unless the provider names another.
+  for (const char* id : {"deepseek", "groq", "cerebras", "lyber"}) CHECK(find_provider(id)->completions.reasoning_replay);
+  CHECK(CompletionsOptions{}.reasoning_replay);
+  const Array thought = json::parse(R"([{"role":"user","content":"hi"},{"role":"assistant","model":"coder","reasoning_field":"reasoning",
+    "content":[{"type":"thinking","thinking":"plan"},{"type":"text","text":"ok"}]}])").items();
+  Value sent = completions_body(req, "SYSTEM", tools, thought, 2)["messages"].at(2);
+  CHECK(sent["reasoning"].as_str() == "plan" && !sent.find("reasoning_content") && !sent.find("reasoning_field"));
+  req.compat.reasoning_field = "reasoning_content";
+  sent = completions_body(req, "SYSTEM", tools, thought, 2)["messages"].at(2);
+  CHECK(sent["reasoning_content"].as_str() == "plan" && !sent.find("reasoning"));
+  req.compat.reasoning_field.clear();
+
+  for (const char* refusal : {"property 'reasoning_content' is unsupported", R"({"loc":["body","messages",2,"assistant","reasoning"]})",
+                              "messages.2.reasoning: Extra inputs are not permitted", "Unknown field: reasoning_content"})
+    CHECK(refuses_reasoning(refusal));
+  for (const char* other : {"'reasoning_effort' is not supported", "Unsupported parameter: 'reasoning.effort'",
+                            "This model does not support reasoning", "max_tokens leaves no room for reasoning", ""})
+    CHECK(!refuses_reasoning(other));
+
   req.model = "other";
   req.compat.max_tokens_field = "max_completion_tokens";
   req.compat.system_role = "developer";
@@ -115,6 +134,15 @@ static void test_streaming() {
   clean.finish();
   CHECK(clean.done && clean.usage.input == 44 && clean.usage.cache_read == 55);
 
+  // Some servers send the reasoning in two fields at once, and some only in "reasoning".
+  StreamAccumulator twice({}, Api::OpenAICompletions);
+  feed(twice, R"({"choices":[{"delta":{"reasoning_content":"a","reasoning":"a"}}]})");
+  feed(twice, R"({"choices":[{"delta":{"reasoning_content":"b","reasoning":"b"}}]})");
+  CHECK(twice.blocks.size() == 1 && twice.blocks[0]["thinking"].as_str() == "ab" && twice.reasoning_field == "reasoning_content");
+  StreamAccumulator other_name({}, Api::OpenAICompletions);
+  feed(other_name, R"({"choices":[{"delta":{"content":"","reasoning":"a"}}]})");
+  CHECK(other_name.blocks[0]["thinking"].as_str() == "a" && other_name.reasoning_field == "reasoning");
+
   StreamAccumulator early({}, Api::OpenAICompletions);
   feed(early, R"({"choices":[{"delta":{"content":"unfinished"}}]})");
   feed(early, "[DONE]");
@@ -163,6 +191,17 @@ static void test_configuration() {
   CHECK(list.size() == 1 && list[0].api == Api::OpenAICompletions && !list[0].requires_key);
   CHECK(list[0].base_url == "http://localhost:1234/v1" && list[0].models[0].context_window == 32768);
   CHECK(!list[0].completions.stream_usage && list[0].models[0].images && list[0].models[0].reasoning);
+  CHECK(list[0].completions.reasoning_replay && list[0].completions.reasoning_field.empty());
+  auto named = list;
+  CHECK(merge_provider_config(named, json::parse(R"({"providers":{"local":{"compat":{"reasoningReplay":false,"reasoningField":"reasoning"}}}})"), error));
+  CHECK(!named[0].completions.reasoning_replay && named[0].completions.reasoning_field == "reasoning");
+  CHECK(describe_provider(named[0])["providers"]["local"]["compat"]["reasoningField"].as_str() == "reasoning");
+  CHECK(!merge_provider_config(named, json::parse(R"({"providers":{"local":{"compat":{"reasoningField":"thoughts"}}}})"), error));
+  CHECK(merge_provider_config(named, json::parse(R"({"providers":{"local":{"models":[{"id":"coder","price":{"input":0.15,"output":0.5,"cachedInput":0.03}}]}}})"), error));
+  CHECK(named[0].models[0].price.input == 0.15 && named[0].models[0].price.cached == 0.03);
+  CHECK(describe_provider(named[0])["providers"]["local"]["models"].at(0)["price"]["output"].as_num() == 0.5);
+  for (const char* price : {R"({"output":1})", R"({"input":-1})", R"({"input":"1"})", R"({"input":1,"cached":1})"})
+    CHECK(!merge_provider_config(list, json::parse(std::string(R"({"providers":{"local":{"models":[{"id":"coder","price":)") + price + "}]}}}"), error));
   CHECK(merge_provider_config(list, json::parse(R"({"providers":{"local":{"models":[{"id":"coder","maxTokens":8192},{"id":"new"}],"defaultModel":"new"}}})"), error));
   CHECK(list[0].models.size() == 2 && list[0].models[0].id == "new" && list[0].models[1].max_tokens == 8192);
   CHECK(list[0].models[1].context_window == 32768 && list[0].models[1].images);
@@ -209,20 +248,44 @@ static void test_configuration() {
 }
 
 static void test_image_context() {
+  auto image = [](const std::string& data) {
+    Value part(Object{{"type", "image"}, {"source", Value(Object{{"data", data}})}});
+    return Value(Object{{"role", "user"}, {"content", Value(Array{Value(Object{{"type", "tool_result"}, {"content", Value(Array{part})}})})}});
+  };
+  auto shows = [](const ImageContext& c, size_t i) { return c[i].dump().find("\"image\"") != std::string::npos; };
+  // Three images, looked at again and again, are all there, once each.
   Array history;
-  for (const char* data : {"old", "one", "two", "two"}) {
-    Value image(Object{{"type", "image"}, {"source", Value(Object{{"data", data}})}});
-    Value result(Object{{"type", "tool_result"}, {"content", Value(Array{image})}});
-    history.emplace_back(Object{{"role", "user"}, {"content", Value(Array{result})}});
+  for (int i = 0; i < 9; ++i) history.push_back(image("picture " + std::to_string(i % 3)));
+  const std::string original = Value(history).dump();
+  ImageContext few(history, history.size());
+  for (size_t i = 0; i < 9; ++i) CHECK(shows(few, i) == (i < 3));
+  CHECK(few[5].dump().find("still shown above") != std::string::npos && Value(history).dump() == original);
+
+  // Past the most, the oldest go, several at a time: until then every request starts with all of the one before.
+  history.clear();
+  for (int i = 0; i < 40; ++i) history.push_back(image("picture " + std::to_string(i)));
+  size_t changes = 0;
+  for (size_t n = 1; n <= history.size(); ++n) {
+    ImageContext now(history, n);
+    size_t shown = 0;
+    for (size_t i = 0; i < n; ++i) shown += shows(now, i);
+    CHECK(shows(now, n - 1) && shown <= kMostToolImages && shown >= std::min(n, kToolImagesKept));
+    if (n == 1) continue;
+    ImageContext before(history, n - 1);
+    bool same = true;
+    for (size_t i = 0; i + 1 < n; ++i) same = same && now[i].dump() == before[i].dump();
+    changes += !same;
   }
-  auto original = Value(history).dump();
-  ImageContext projected(history, history.size());
-  CHECK(projected[0].dump().find("omitted") != std::string::npos);
-  CHECK(projected[1].dump().find("one") != std::string::npos);
-  CHECK(projected[2].dump().find("omitted") != std::string::npos);
-  CHECK(projected[3].dump().find("two") != std::string::npos);
-  ImageContext prefix(history, 2);
-  CHECK(prefix[0].dump().find("old") != std::string::npos && Value(history).dump() == original);
+  CHECK(changes == 2);
+  CHECK(ImageContext(history, history.size())[0].dump().find("Open it again") != std::string::npos);
+
+  // And so with their size: a few large ones, or one that is too large by itself.
+  history = {image(std::string(6000000, 'a')), image(std::string(6000000, 'b')), image("small")};
+  ImageContext large(history, 3);
+  CHECK(!shows(large, 0) && shows(large, 1) && shows(large, 2));
+  history = {image(std::string(11000000, 'a')), image("small")};
+  ImageContext huge(history, 2);
+  CHECK(!shows(huge, 0) && shows(huge, 1));
 }
 
 static void test_stream_integrity() {

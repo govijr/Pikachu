@@ -5,10 +5,15 @@
 #include "agent.hpp"
 #include "agent_internal.hpp"
 #include "hooks.hpp"
+#include "image_context.hpp"
 #include "script.hpp"
-#include "read_batch.hpp"
+#include "call_batch.hpp"
 #include "tags.hpp"
 #include "task_group.hpp"
+#include "tool_args.hpp"
+
+#include <set>
+#include <utility>
 
 namespace ax {
 
@@ -48,28 +53,6 @@ Value script_result(const ToolResult& res) {
 
 }  // namespace
 
-Value exec_tool_definition() {
-  return Value(Object{
-      {"name", "exec"},
-      {"description",
-       "Run a JavaScript script (an async function body; top-level await works) that calls your other tools in "
-       "order. Promise.all can overlap independent read_file and search calls. Each call is "
-       "approved and undoable as if you made it yourself.\n"
-       "- tools.<name>(input) returns {output, ok}; bash also gives exit_code, or process if it is still running. "
-       "bash, read_file, apply_patch and search also take a plain string: tools.bash(\"npm test\").\n"
-       "- text(...values) returns output alongside the call list. Edit diagnostics are included automatically "
-       "and available as result.diagnostics when present. Print only what you need.\n"
-       "- store(key, value) and load(key) keep JSON values for later exec calls. exit() ends the script early.\n"
-       "- There is no require, fs, network or process: the machine is reached only through tools.\n"
-       "Example: const r = await tools.bash(\"npm test\"); text(r.ok ? \"tests pass\" : r.output);"},
-      {"eager_input_streaming", true},
-      {"input_schema",
-       Value(Object{{"type", "object"},
-                    {"properties", Value(Object{{"code", Value(Object{{"type", "string"}, {"description", "The script"}})}})},
-                    {"required", Value(Array{"code"})}})},
-  });
-}
-
 bool offers_exec(const Config& cfg) {
   return script_engine_available() && (!cfg.policy || cfg.policy->tools.count("exec"));
 }
@@ -79,11 +62,15 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
   if (code.empty()) return {"\"code\" must be a script", true, Value()};
 
   ScriptHost host;
-  for (const Value& t : tools_.items()) {
+  std::set<std::string> has;
+  auto offer = [&](const Value& t) {
     const std::string& name = t["name"].as_str();
-    if (name == "exec" || name == "task") continue;  // no scripts inside scripts; team tasks need the model's turn
+    // No scripts inside scripts; team tasks need the model's turn; what more_tools calls is there under its own name.
+    if (name == "exec" || name == "task" || name == kMoreTools || !has.insert(name).second) return;
     host.tools.push_back({name, t["description"].as_str().substr(0, 200), primary_parameter(name)});
-  }
+  };
+  for (const Value& t : tools_.items()) offer(t);
+  for (const Value& t : own_tools()) offer(t);
   host.aliases = {{"exec_command", "bash"}};  // the name some models know from other harnesses
   host.store = &script_store_;
   host.cancelled = [this] { return cancel_->load(); };
@@ -96,31 +83,38 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
   std::string script_checks;
   Array images;  // images the script's calls returned, shown to the model with the result
   size_t n = 0;
-  ReadBatch reads;
-  auto* outer_batch = run.batch;
-  run.batch = &reads;
-  host.queue_read = [&](const std::string& name, const Value& input, size_t preceding) {
-    if ((name != "read_file" && name != "search" && !is_web_tool(name)) || run.stop || cancel_->load() || send_now() ||
-        !refuse(name, input).empty() || classify(name, input).approval || hooked(HookEvent::PreTool, name)) return false;
-    if (!preceding) return true;
-    if (!reads.schedule(n + preceding + 1, name, input, ToolContext{cfg_.cwd, cancel_})) return false;
-    ++parallel_reads_;
+  CallBatch batch;
+  auto* outer_batch = std::exchange(run.batch, &batch);
+  // The calls of one Promise.all, which the script made before any of them ran. The first is call number queued_from.
+  std::vector<std::pair<std::string, Value>> queued;
+  size_t queued_from = 0;
+  host.queue_call = [&](const std::string& name, const Value& given, size_t preceding) {
+    if (run.stop || cancel_->load() || send_now()) return false;
+    Value in = canonical_input(name, given);
+    const Together kind = together(name, in);
+    if (kind == Together::Alone) return false;
+    if (!preceding) queued.clear(), queued_from = n + 1;
+    else if (queued.empty() || together(queued.front().first, queued.front().second) != kind) return false;
+    queued.emplace_back(name, std::move(in));
     return true;
   };
   host.call = [&](const std::string& tool, const Value& args, std::string& abort) -> Value {
-    if (run.stop) {
+    if (run.stop && !batch.has(n + 1)) {
       abort = "Stopped: the user interrupted or declined an earlier call.";
       return Value();
     }
     const std::string sub = id + ":" + std::to_string(++n);
-    std::string mcp_name;
-    Value mcp_input;
-    const bool unwrapped = unwrap_mcp(tool, args, mcp_name, mcp_input);
-    const std::string& name = unwrapped ? mcp_name : tool;
-    const Value& in = unwrapped ? mcp_input : args;
-    fe_->tool_start(sub, name, in);
+    std::string name = tool, wrapped;
+    Value in = canonical_input(tool, args), wrapped_input;
+    if (unwrap_call(tool, args, wrapped, wrapped_input)) name = std::move(wrapped), in = std::move(wrapped_input);
+    if (!run.shown.count(sub)) fe_->tool_start(sub, name, in);
     std::string checks;
-    ToolResult res = run_call(sub, name, in, run, n, {}, &checks);
+    ToolResult res = run_call(sub, name, in, run, n, [&] {
+      std::vector<NextCall> next;
+      for (size_t i = n < queued_from ? queued.size() : n + 1 - queued_from; i < queued.size(); ++i)
+        next.push_back({queued_from + i, id + ":" + std::to_string(queued_from + i), queued[i].first, &queued[i].second});
+      return next;
+    }, &checks);
     ToolResult shown = res;
     shown.text = untagged(std::move(shown.text));
     fe_->tool_end(sub, name, in, shown);
@@ -141,7 +135,8 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
       what += " (exit " + std::to_string(static_cast<int>(result["exit_code"].as_num())) + ")";
     made.push_back({what, res.is_error});
     // A refusal from the user ends the script: what it does next was planned without their answer.
-    if (run.stop || res.text.rfind("The user denied", 0) == 0) abort = res.text;
+    // Calls that run already are finished first.
+    if (!batch.commands_left() && (run.stop || res.text.rfind("The user denied", 0) == 0)) abort = res.text;
     return result;
   };
 
@@ -163,9 +158,8 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
   if (res.text.empty()) res.text = "(the script printed nothing and made no calls)";
   hide_code(res.text);
   if (!images.empty()) {
-    // Only the last few images stay in context anyway (see ImageContext), so send no more than that.
-    constexpr size_t kMaxImages = 2;
-    const size_t skip = images.size() > 2 * kMaxImages ? images.size() - 2 * kMaxImages : 0;
+    // No more than stay in the conversation (see ImageContext). Each is two parts: what it is, and the image.
+    const size_t skip = images.size() > 2 * kToolImagesKept ? images.size() - 2 * kToolImagesKept : 0;
     Array content{Value(Object{{"type", "text"}, {"text", res.text}})};
     content.insert(content.end(), std::make_move_iterator(images.begin() + static_cast<long>(skip)),
                    std::make_move_iterator(images.end()));

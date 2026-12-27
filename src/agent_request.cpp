@@ -124,6 +124,7 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
   const int output_limit = configured_limit ? configured_limit : cfg_.max_tokens;
   if (cfg_.api == Api::OpenAICompletions) {
     CompletionsRequest req{cfg_.model, request_effort(), output_limit, false, false, compact_now, cfg_.completions};
+    if (reasoning_refused_) req.compat.reasoning_replay = false;
     if (const ProviderModel* model = find_provider_model(cfg_.provider, cfg_.model)) {
       req.reasoning = model->reasoning;
       req.images = model->images;
@@ -212,6 +213,12 @@ bool Agent::headers(bool compact_now, const std::string& rejected_token, std::ve
   out.insert(out.end(), cfg_.provider_headers.begin(), cfg_.provider_headers.end());
   if (cfg_.api != Api::AnthropicMessages) {
     if (!add_credentials(cfg_, rejected_token, out, token, error)) return false;
+    // A router with several servers can send a conversation back to the one that has its prompt cached: OpenRouter
+    // goes by the first, Fireworks and Cloudflare by the second. Others ignore them.
+    if (cfg_.api == Api::OpenAICompletions && retention() != "none") {
+      out.push_back("x-session-id: " + session_);
+      out.push_back("x-session-affinity: " + session_);
+    }
     // The server needn't send the tool definitions back with every response.
     if (cfg_.provider == "chatgpt") out.push_back("x-codex-exclude: tools");
     if (cfg_.provider == "chatgpt" && retention() != "none") {
@@ -366,6 +373,14 @@ bool Agent::request(StreamAccumulator& acc, size_t count, bool compact_now, Reje
         fe_->notice(Frontend::Level::Info, "OpenAI doesn't give this account reasoning summaries, so the model's thinking isn't shown");
         continue;
       }
+      if ((r.status == 400 || r.status == 422) && cfg_.api == Api::OpenAICompletions && cfg_.completions.reasoning_replay &&
+          !reasoning_refused_ && !says_too_long(r.error_body) && refuses_reasoning(r.error_body)) {
+        reasoning_refused_ = true;
+        body = build_body(count, compact_now);
+        parsed = Value();
+        fe_->notice(Frontend::Level::Info, "this server doesn't take a model's earlier reasoning back; continuing without it");
+        continue;
+      }
       if (r.status == 400 || r.status == 413) {
         rejected.problem = problem;
         rejected.too_long = r.status == 413 || says_too_long(r.error_body);
@@ -447,6 +462,7 @@ void Agent::log_usage(const Usage& u, const char* kind, bool ok, long status, si
                     {"watch_fallbacks", feedback_.metrics().watch_fallbacks},
                     {"tool_ms", tool_ms_},
                     {"parallel_reads", parallel_reads_},
+                    {"parallel_commands", parallel_commands_},
                     {"tool_attempts", tool_attempts_},
                     {"tool_executions", tool_executions_},
                     {"input", u.input},
@@ -477,6 +493,7 @@ void Agent::note_usage(const Usage& u, bool compact_now, bool ok, long status, s
   const auto now = std::chrono::steady_clock::now();
   const int64_t prompt = u.input + u.cache_read + u.cache_write;
   log_usage(u, compact_now ? "summary" : "reply", ok, status, bytes, elapsed_ms);
+  if (trajectory_ && (prompt || u.output)) trajectory_->used(u, request_cost(info_, u, retention() == "long"));
   if (ok && !compact_now) last_prompt_ = prompt;
   if (!ok || prompt == 0) return;  // says nothing about the cache
 
@@ -503,6 +520,7 @@ void Agent::check_settings() {
     info_model_ = cfg_.model;
     window_ = cfg_.context_window > 0 ? cfg_.context_window : info_.context_window;
     long_cache_ = true;
+    reasoning_refused_ = false;
     compact_at_ = compact_threshold();
     base_effort_.clear();
   }

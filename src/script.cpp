@@ -220,7 +220,7 @@ JSValue js_tool(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int,
   JSValue promise = JS_NewPromiseCapability(ctx, resolve);
   if (JS_IsException(promise)) return promise;
   JS_FreeValue(ctx, resolve[1]);
-  const bool queued = st.host->queue_read && st.host->queue_read(name, input, st.calls.size());
+  const bool queued = st.host->queue_call && st.host->queue_call(name, input, st.calls.size());
   if (queued && st.calls.empty() && JS_EnqueueJob(ctx, drain_calls, 0, nullptr) < 0) {
     JS_FreeValue(ctx, resolve[0]);
     JS_FreeValue(ctx, promise);

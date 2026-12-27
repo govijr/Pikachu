@@ -94,6 +94,9 @@ const OpenAIPrice* find_openai_price(const std::string& model) {
 
 }  // namespace
 
+// By its exact ids, so that a configured provider with a similar name isn't taken for it.
+bool is_opencode(const std::string& provider) { return provider == "opencode" || provider == "opencode-go"; }
+
 ModelInfo model_info(const std::string& provider, const std::string& model) {
   ModelInfo m;
   CacheInfo& c = m.cache;
@@ -123,7 +126,7 @@ ModelInfo model_info(const std::string& provider, const std::string& model) {
     }
     return m;
   }
-  if (provider.rfind("opencode", 0) == 0) {
+  if (is_opencode(provider)) {
     c.style = CacheInfo::Style::OpenCode;
     return m;
   }

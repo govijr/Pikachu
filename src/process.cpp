@@ -172,7 +172,7 @@ void Processes::retire(const std::shared_ptr<Proc>& p) {
     if (p->log_fd >= 0) close(p->log_fd);
     p->log_fd = -1;
     p->log_failed = true;  // nothing more is written
-    p->fresh = Window{};
+    p->fresh.clear();
     std::string().swap(p->recent);
   }
   std::lock_guard<std::mutex> g(mu_);
@@ -221,6 +221,7 @@ ToolResult Processes::run(const Value& in, const ToolContext& ctx) {
   p->command = cmd->as_str();
   p->tty = tty;
   p->cleaner.keep_crlf(!tty);
+  p->fresh.half = ctx.output_limit / 2;
   p->preview = ctx.tool_previews && !tty && in["preview"].as_bool(true);
   p->logs = logs_;
   p->live = ctx.on_output;

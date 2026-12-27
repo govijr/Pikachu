@@ -23,9 +23,9 @@ struct ScriptHost {
   // Runs one tool. Returns what the script gets. Set `abort` to end the whole script with that message,
   // e.g. when the user declined a call.
   std::function<json::Value(const std::string& tool, const json::Value& input, std::string& abort)> call;
-  // Optional. Queue a safe read alongside preceding reads in the same JavaScript job.
-  // call() still consumes each result in order, before any other operation can run.
-  std::function<bool(const std::string&, const json::Value&, size_t preceding)> queue_read;
+  // Optional. Whether a call may wait for the rest of this JavaScript job, as those of a Promise.all do, so that calls
+  // that can share their time are known together. `preceding` calls wait already. call() still gets them in order.
+  std::function<bool(const std::string&, const json::Value&, size_t preceding)> queue_call;
   std::function<bool()> cancelled;  // the user interrupted
   json::Object* store = nullptr;    // store()/load(), kept between scripts
 };
