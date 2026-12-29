@@ -51,6 +51,7 @@ void print_usage() {
       "      --finish-check    when the model says it is done, have a reviewer that can only read compare\n"
       "                        the result with your request first (or $PIKACHU_FINISH_CHECK=on; default off)\n"
       "      --finish-check-model <id>  the reviewer's model, from the same provider (or $PIKACHU_FINISH_CHECK_MODEL)\n"
+      "      --deadline <sec>  remind the model near the time budget for each prompt (no forced stop)\n"
       "      --max-turns <n>   stop after n model requests per prompt\n"
       "      --no-thinking     do not show the model's thinking summaries\n"
       "      --no-fallback     disable server-side refusal fallbacks\n"

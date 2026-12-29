@@ -91,10 +91,10 @@ ToolResult Agent::run_exec(const std::string& id, const Value& input, CallRun& r
   host.queue_call = [&](const std::string& name, const Value& given, size_t preceding) {
     if (run.stop || cancel_->load() || send_now()) return false;
     Value in = canonical_input(name, given);
-    const Together kind = together(name, in);
+    const Together kind = together(name, in, true);
     if (kind == Together::Alone) return false;
     if (!preceding) queued.clear(), queued_from = n + 1;
-    else if (queued.empty() || together(queued.front().first, queued.front().second) != kind) return false;
+    else if (queued.empty() || together(queued.front().first, queued.front().second, true) != kind) return false;
     queued.emplace_back(name, std::move(in));
     return true;
   };

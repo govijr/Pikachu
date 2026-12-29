@@ -79,12 +79,13 @@ Value more_tools_definition(const Array& tools) {
 Value bash_definition(size_t limit) {
   const std::string about =
       "Run a shell command with bash in the working directory and return its stdout and stderr. Commands in one reply "
-      "run at the same time when they look independent, so join steps that need each other with &&. If one is still "
+      "run in order except independent reads and explicitly parallel calls. Join dependent steps with &&. If one is still "
       "running after wait_ms, it keeps running and you get its process number for the process tool. Output over " +
       std::to_string(limit) + " characters is cut in the middle, keeping lines there that mention errors or warnings, and the result says "
       "which file has all of it.";
   return tool("bash", about.c_str(),
               Object{{"command", prop("string", "The command to run")},
+                     {"parallel", prop("boolean", "Set true on each independent command that may run concurrently")},
                      {"wait_ms", prop("integer", "How long to wait for it, in milliseconds (default 120000, or 10000 with "
                                                  "tty; max 600000). Use a few seconds for servers and watchers")},
                      {"preview", prop("boolean", "Set false for the usual output instead of a compact build preview")},

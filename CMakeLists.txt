@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(pikachu VERSION 1.1.1 LANGUAGES CXX)
+project(pikachu VERSION 1.1.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,6 +35,7 @@ add_library(axcore STATIC
   src/discovery.cpp
   src/regex_search.cpp
   src/call_batch.cpp
+  src/turn_progress.cpp
   src/edit_file.cpp
   src/tool_args.cpp
   src/model_profile.cpp

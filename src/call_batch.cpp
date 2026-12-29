@@ -93,13 +93,14 @@ bool is_setup_command(const std::string& command) {
   return writes;
 }
 
-Together together(const std::string& tool, const json::Value& input) {
+Together together(const std::string& tool, const json::Value& input, bool explicit_group) {
   if (tool == "read_file" || tool == "search" || is_web_tool(tool)) return Together::Reads;
   if (tool != "bash" || input["tty"].as_bool()) return Together::Alone;
   const std::string& command = input["command"].as_str();
   if (is_read_only_command(command)) return Together::Reads;
   // `pikachu mcp call` is answered by the agent itself, for one command at a time.
   if (command.find("mcp call") != std::string::npos || command.find("PIKACHU_") != std::string::npos) return Together::Alone;
+  if (!explicit_group && !input["parallel"].as_bool()) return Together::Alone;
   return is_setup_command(command) ? Together::Alone : Together::Commands;
 }
 

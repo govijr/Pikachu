@@ -303,7 +303,7 @@ def test_snapshot_reuse():
         return sum("-co --exclude-standard" in line for line in open(log))
 
     # touch keeps its place among the commands of a reply; the other could run at the same time as more like it.
-    cmd, free, read = ["bash", {"command": "touch -c none"}], ["bash", {"command": ":; :"}], ["read_file", {"path": "keep.txt"}]
+    cmd, free, read = ["bash", {"command": "touch -c none"}], ["bash", {"command": ":; :", "parallel": True}], ["read_file", {"path": "keep.txt"}]
     ls = ["bash", {"command": "ls"}]
     long = ["bash", {"command": ":; sleep 300", "wait_ms": 100}]
     look, wait = ["process", {"id": 1, "wait_ms": 0}], ["process", {"id": 1, "wait_ms": 100}]

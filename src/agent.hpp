@@ -28,6 +28,7 @@
 #include "session.hpp"
 #include "stream.hpp"
 #include "tools.hpp"
+#include "turn_progress.hpp"
 #include "undo.hpp"
 #include "undo_queue.hpp"
 #include "web.hpp"
@@ -67,6 +68,7 @@ struct Config {
   std::function<bool(std::string&, std::string&, const std::string&)> get_token;
   std::string model = "claude-opus-5-5";
   std::string effort = "high";
+  int deadline_seconds = 0;  // soft time budget per turn
   int max_tokens = 64000;
   int max_turns = 0;           // model requests per prompt (0 = no limit)
   ApprovalMode approvals = default_approval_mode();  // what runs without asking
@@ -258,7 +260,7 @@ class Agent {
   bool headers(bool compact_now, const std::string& rejected_token, std::vector<std::string>& out, std::string& token,
                std::string& error);
   bool summarized(const StreamAccumulator& acc);  // whether a compaction request worked; warns if not
-  // Summarizes everything before the model's latest reply. Returns false if it can't.
+  // Summarize a complete prefix ending before a model reply.
   bool compact_earlier(size_t cut);  // everything before the message at `cut`; 0: there is nothing to compact
   // Where a compaction can cut: at the latest reply, or at an earlier one that leaves at most `keep` tokens after it.
   size_t compaction_cut(int64_t keep) const;
@@ -323,6 +325,11 @@ class Agent {
           std::chrono::steady_clock::now() - start).count();
     }
   } timing_;
+  TurnProgress progress_;
+  std::string sent_effort_;
+  int sent_limit_ = 0;
+  int64_t estimated_input_ = 0;
+  int64_t estimate_prompt(size_t count) const;
   // start_next starts the calls that run alongside this one, once what they could change has been looked at.
   ToolResult execute(const std::string& name, const json::Value& input, bool back_to_back, const ToolTraits& traits,
                      CallBatch& batch, size_t index, const std::string& id, const std::function<void()>& start_next);

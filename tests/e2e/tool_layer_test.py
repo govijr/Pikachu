@@ -57,7 +57,7 @@ def usage(): return json.loads(pathlib.Path(fixture.work, "usage.jsonl").read_te
 
 
 def test_commands_together():
-    api, results, out = run([[bash("python3 meet.py a b c"), bash("python3 meet.py b a c"), bash("python3 meet.py c a b")], "done"])
+    api, results, out = run([[bash("python3 meet.py a b c", parallel=True), bash("python3 meet.py b a c", parallel=True), bash("python3 meet.py c a b", parallel=True)], "done"])
     check([r.splitlines()[0] for r in results] == ["a met b c", "b met a c", "c met a b"], "commands in a reply run together, results in order", str(results))
     check(usage()["parallel_commands"] == 2, "and the usage log counts them", str(usage()))
     told = ["files changed while these commands ran" in r for r in results]
@@ -66,6 +66,14 @@ def test_commands_together():
 
 
 def test_order_is_kept():
+    writer = """python3 -c 'import time; time.sleep(.2); open("out","w").write("ok")'"""
+    reader = """python3 -c 'print(open("out").read())'"""
+    _, results, _ = run([[bash(writer), bash(reader)], "done"])
+    check(results[1].startswith("ok") and usage()["parallel_commands"] == 0, "dependent scripts are serialized")
+    api, results, _ = run([[bash("exit 7")]] * 3 + ["done"], "--no-save", "--no-undo", "--deadline", "120")
+    check("Time budget" in str(api.bodies[0]) and "failed three times" in str(api.bodies[-1]) and
+          usage()["stall_hints"] == 1 and usage()["tool_failures"] == 3, "stall and budget reach the model", str(results))
+
     api, results, _ = run([[bash("echo one > f"), bash("cat f"), bash("mkdir d"), bash("python3 -c 'import os; print(os.path.isdir(\"d\"))'"),
                             ["write_file", {"path": "w.txt", "content": "written\n"}], bash("python3 -c 'print(open(\"w.txt\").read())'")], "done"])
     check(results[1].startswith("one") and results[3].startswith("True") and results[5].startswith("written"),
@@ -86,7 +94,7 @@ def test_script():
 def test_undo():
     root = pathlib.Path(fixture.ws)
     (root / "mine.txt").write_text("mine\n")
-    api, results, out = run([[bash("python3 meet.py u v"), bash("python3 meet.py v u")], "done"], "--no-save")
+    api, results, out = run([[bash("python3 meet.py u v", parallel=True), bash("python3 meet.py v u", parallel=True)], "done"], "--no-save")
     check((root / "u").exists() and (root / "v").exists() and "2 files changed" in out, "both changes are counted", out)
     p = subprocess.run([fixture.AX, "undo", "-y"], cwd=root, env=api.env, capture_output=True, text=True, timeout=30)
     check(not (root / "u").exists() and not (root / "v").exists() and (root / "mine.txt").exists(), "one undo takes both back", p.stdout + p.stderr)
@@ -95,7 +103,7 @@ def test_undo():
 def test_interrupt():
     root = pathlib.Path(fixture.ws)
     wait = "python3 -c 'import os,time; open(\"{0}\",\"w\").write(str(os.getpid())); time.sleep(60)'"
-    api = fixture.Api([[bash(wait.format("p1")), bash(wait.format("p2")), bash("python3 -c 'print(1)' > after")], "done"])
+    api = fixture.Api([[bash(wait.format("p1"), parallel=True), bash(wait.format("p2"), parallel=True), bash("python3 -c 'print(1)' > after")], "done"])
     p = start(api, "--no-undo")
     end = time.time() + 15
     while not all((root / f).exists() and (root / f).read_text() for f in ("p1", "p2")):

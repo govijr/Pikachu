@@ -44,7 +44,7 @@ std::string system_prompt(const Config& cfg, const std::string& code) {
              " and read the relevant files; read_file can also outline one or find a symbol in it.\n"
              "- Every response costs a round trip, so do more in each one. Make tool calls that don't depend on each "
              "other in the same response, such as reading several files, running independent searches, or testing and "
-             "linting: they run at the same time. Join commands that need each other with && in one call.\n" +
+             "linting. Reads can overlap. Set parallel=true on each independent bash command to overlap them. Join commands that need each other with && in one call.\n" +
              (patch ? "- To change files, prefer apply_patch: one call can add, update, delete and move many files, so a "
                       "new feature takes one or two calls, not one per file. write_file suits a single new file.\n"
                       "- Every line you write is output, removed and context lines too. Update files in place with small "

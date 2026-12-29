@@ -14,6 +14,7 @@
 #include "tool_args.hpp"
 #include "tool_catalog.hpp"
 #include "tools.hpp"
+#include "turn_progress.hpp"
 
 using namespace ax;
 
@@ -163,7 +164,8 @@ void edits() {
 }
 
 void sharing_time() {
-  auto kind = [](const char* command) { return together("bash", json::Value(json::Object{{"command", command}})); };
+  expect(together("bash", parse(R"({"command":"python3 generate.py"})")) == Together::Alone, "unknown side effects stay ordered");
+  auto kind = [](const char* command) { return together("bash", json::Value(json::Object{{"command", command}, {"parallel", true}})); };
   for (const char* c : {"npm test", "pytest tests/create", "python3 check.py --all", "cd web && npm run lint", "curl -s localhost:8080/health",
                         "go vet ./... 2>&1 | tail -5", "FOO=1 ./run-tests.sh > /dev/null", "cargo test", "ruff check ."})
     expect(kind(c) == Together::Commands, std::string("can share its time: ") + c);
@@ -222,7 +224,25 @@ void model_profiles() {
          "bash says how much each model is shown");
 }
 
+void progress_hints() {
+  using namespace std::chrono_literals;
+  TurnProgress p;
+  const auto t = TurnProgress::Clock::now();
+  p.begin(100, t);
+  expect(p.reminder(t + 79s).empty() && !p.reminder(t + 80s).empty() && p.reminder(t + 81s).empty(), "one warning near deadline");
+  expect(!p.reminder(t + 100s).empty() && p.reminder(t + 110s).empty(), "one expiry reminder");
+  p.begin(0, t);
+  expect(p.reminder(t + 999s).empty(), "no default deadline");
+  auto read = [&] { return p.observe("read_file", parse("{}"), ToolResult{"same"}); };
+  expect(read().empty() && read().empty(), "two reads are fine");
+  p.observe("edit_file", parse("{}"), ToolResult{"edited"});
+  expect(read().empty() && read().empty() && !read().empty(), "edits reset repetition tracking");
+  for (int i = 0; i < 5; ++i)
+    expect(p.observe("process", parse("{}"), ToolResult{"waiting"}).empty(), "polling is fine");
+}
+
 int main() {
+  progress_hints();
   model_profiles();
   names_from_other_harnesses();
   bad_arguments();

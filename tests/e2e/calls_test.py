@@ -175,7 +175,7 @@ CALL = '"$PIKACHU_BIN" mcp call '
 def test_alongside_another():
     """Calls are answered for one command at a time: the first of those that run together."""
     with open(f"{ws}/call.sh", "w") as f: f.write('"$PIKACHU_BIN" mcp call mcp__s__text\n')
-    api, out, code = run([[["mcp", {"action": "describe", "tool": "mcp__s__text"}]], [bash("sh call.sh"), bash("sh call.sh; true")], "done"], "-y", "--no-save")
+    api, out, code = run([[["mcp", {"action": "describe", "tool": "mcp__s__text"}]], [bash("sh call.sh", parallel=True), bash("sh call.sh; true", parallel=True)], "done"], "-y", "--no-save")
     first, second = api.results()[-2:]
     check("two é" in first and "Make it the only command of a reply" in second, "the others are told how to go about it", first + second + out)
 
