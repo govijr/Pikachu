@@ -125,6 +125,7 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
   if (cfg_.api == Api::OpenAICompletions) {
     CompletionsRequest req{cfg_.model, request_effort(), output_limit, false, false, compact_now, cfg_.completions};
     if (reasoning_refused_) req.compat.reasoning_replay = false;
+    req.summary_words = CompactionPolicy::summary_words(compact_threshold());
     if (const ProviderModel* model = find_provider_model(cfg_.provider, cfg_.model)) {
       req.reasoning = model->reasoning;
       req.images = model->images;
@@ -174,7 +175,7 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
         input.push_back(Value(Object{{"type", "configuration_update"}, {"reasoning", Value(Object{{"effort", *e}})}}));
       writer.append(context[i], input);
     }
-    if (compact_now) input.push_back(summary_request());
+    if (compact_now) input.push_back(summary_request(CompactionPolicy::summary_words(compact_threshold())));
     body.set("input", Value(std::move(input)));
     return body.dump();
   }
@@ -543,7 +544,7 @@ void Agent::check_settings() {
 bool Agent::send(StreamAccumulator& acc, bool compact_now, Rejected& rejected) {
   if (request(acc, messages_.size(), compact_now, rejected)) return true;
   if (rejected.problem.empty()) return false;
-  if (rejected.too_long && !compact_now && cfg_.auto_compact && compact_earlier()) return send(acc, false, rejected);
+  if (rejected.too_long && !compact_now && cfg_.auto_compact && compact_earlier(compaction_cut(0))) return send(acc, false, rejected);
   if (cancel_->load()) {
     rejected = {};
     return false;

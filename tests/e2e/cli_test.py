@@ -800,7 +800,7 @@ def test_compaction():
           all(api.compactions[0][k] == api.bodies[0][k] for k in ("system", "tools", "thinking", "model")),
           "compaction covers exactly an earlier request", str(api.compactions))
     check(kept[0]["content"] == [SUMMARY] and [m["role"] for m in kept] == ["assistant", "assistant", "user"] and
-          "were in the part of the conversation that was just summarized" in str(kept[2]),
+          "may have been summarized since" in str(kept[2]),
           "and keeps the latest reply and its results, saying a repeated read's lines were summarized", str(kept))
     check(all("context_management" not in b for b in api.bodies) and "compact-2026-09-04" not in api.headers[0] and
           all("compact-2026-09-04" in h for h in api.headers[2:]) and not any("2026-01-12" in h for h in api.headers),
@@ -831,7 +831,7 @@ def test_compaction():
     # Too long even though the last request fitted: summarize what did fit instead of losing the result.
     too_long = lambda body: "done" if body["messages"][0]["role"] == "assistant" else {"reject": "prompt is too long"}
     code, out, api = one_shot([read, read, too_long, too_long])
-    check(code == 0 and len(api.compactions) == 1 and "just summarized" in str(api.results()[-1]),
+    check(code == 0 and len(api.compactions) == 1 and "summarized since" in str(api.results()[-1]),
           "a conversation that gets too long is compacted", out)
     out, api = interactive(["a", "b", {"reject": "prompt is too long"}, "c"], ["one", "two", "LONG", "/compact", "four"],
                            "--no-compact")

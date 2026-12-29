@@ -23,6 +23,7 @@ struct CompletionsRequest {
   int max_tokens = 64000;
   bool reasoning = false, images = false, summarize = false;
   CompletionsOptions compat;
+  int summary_words = 1000;  // the most a summary may have
 };
 
 // Converts the canonical history and tools. Unsupported user images raise invalid_argument. Tool images degrade to text.

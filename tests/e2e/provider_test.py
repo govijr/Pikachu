@@ -385,7 +385,7 @@ def test_compaction():
         step = lambda b, h: "done" if "THE SUMMARY" in str(b["input"]) else too_long
         s = Server([read, read, step])
         code, out = ax(s)
-        check(code == 0 and len(s.summaries) == 1 and "just summarized" in outputs(s.bodies[-1])[-1]["output"],
+        check(code == 0 and len(s.summaries) == 1 and "summarized since" in outputs(s.bodies[-1])[-1]["output"],
               f"a conversation that gets too long is compacted ({'HTTP' if 'http' in too_long else 'stream'} error)", out)
     s = Server(["one", "two", "three"])
     code, out = ax(s, stdin="a\n/compact\nb\n/compact\nc\n")

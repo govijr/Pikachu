@@ -77,9 +77,11 @@ static void test_conversion() {
   CHECK(body["messages"].at(0)["role"].as_str() == "developer" && !body.find("stream_options") && !body.find("reasoning_effort"));
 
   req.summarize = true;
+  req.summary_words = 321;
   body = completions_body(req, "SYSTEM", tools, history, 1);
   CHECK(body["tool_choice"].as_str() == "none" && body["messages"].size() == 3);
   CHECK(body["messages"].at(2)["content"].as_str().find("summarize this conversation") != std::string::npos);
+  CHECK(body["messages"].at(2)["content"].as_str().find("at most 321 words") != std::string::npos);
   Array compacted = json::parse(R"([{"role":"assistant","content":[{"type":"compaction","content":"THE SUMMARY"}]}])").items();
   body = completions_body(req, "SYSTEM", tools, compacted, 1);
   CHECK(body["messages"].at(1)["role"].as_str() == "user" && body["messages"].at(1)["content"].as_str() == "THE SUMMARY");

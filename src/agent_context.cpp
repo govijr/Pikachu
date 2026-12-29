@@ -64,7 +64,7 @@ bool Agent::compact() {
   Rejected rejected;
   if (!request(acc, messages_.size(), true, rejected)) {
     if (rejected.problem.empty()) return false;
-    if (rejected.too_long && compact_earlier()) return true;  // all of it doesn't fit, but the earlier part did
+    if (rejected.too_long && compact_earlier(compaction_cut(0))) return true;  // all of it doesn't fit, but the earlier part did
     if (cancel_->load() || !send(acc, true, rejected)) return false;
   }
   if (!summarized(acc)) return false;
@@ -85,15 +85,21 @@ void Agent::learn_window(const std::string& error) {
 }
 
 int64_t Agent::compact_threshold() const {
-  return cfg_.compact_at.threshold(window_, info_.price.long_over);
+  return cfg_.compact_at.threshold(window_, info_.price.long_over, configured_output_limit(cfg_.provider, cfg_.model, cfg_.max_tokens));
+}
+
+int64_t Agent::next_prompt() const {
+  int64_t tokens = context_tokens_;
+  ImageContext context(messages_, messages_.size());
+  for (size_t i = unaccepted(); i < messages_.size(); ++i) tokens += estimate_tokens(context[i]);
+  return tokens;
 }
 
 void Agent::compact_if_needed() {
   if (!cfg_.auto_compact || context_tokens_ < compact_threshold() / 3) return;  // a short history isn't what is taking up the room
-  int64_t tokens = context_tokens_;
-  ImageContext context(messages_, messages_.size());
-  for (size_t i = unaccepted(); i < messages_.size(); ++i) tokens += estimate_tokens(context[i]);
-  if (tokens >= compact_at_ && !compact_earlier()) compact_at_ = tokens + kCompactRetryStep;
+  const int64_t tokens = next_prompt();
+  if (tokens >= compact_at_ && !compact_earlier(compaction_cut(CompactionPolicy::keep(compact_threshold()))))
+    compact_at_ = tokens + kCompactRetryStep;
 }
 
 void Agent::fold_old_results() {
@@ -101,6 +107,9 @@ void Agent::fold_old_results() {
   constexpr size_t kKeepRecent = 4;
   constexpr size_t kMinBytes = 1000;
   if (!cfg_.fold_results || messages_.empty()) return;
+  // It saves money, at the risk that the model reads again what was folded. So not where tokens are free. Nor in a small
+  // window: there is little to save, and a file it still works on is soon among the older results.
+  if (info_.free || compact_threshold() < CompactionPolicy::kRoomy) return;
   stop_warming();  // it may have kept the cache alive until now
 
   std::map<std::string, const Value*> calls;  // tool_use id -> the call
@@ -221,14 +230,37 @@ void Agent::fold_old_results() {
                                          (costs.cache_cold ? " (the prompt cache had expired)" : ""));
 }
 
-bool Agent::compact_earlier() {
-  // Keep the latest reply and everything after it. What comes before it is exactly what an earlier
-  // request sent, so it fits, no tool call in it is missing its result, and thinking in the messages
-  // that are kept stays valid.
-  size_t cut = unaccepted();
+size_t Agent::compaction_cut(int64_t keep) const {
+  // Always at a reply: what comes before one is exactly what an earlier request sent, so it fits, no tool call in it
+  // is missing its result, and thinking in the messages that are kept stays valid.
+  const auto starts_reply = [this](size_t i) {
+    return messages_[i]["role"].as_str() == "assistant" && (i == 0 || messages_[i - 1]["role"].as_str() != "assistant");
+  };
+  const size_t accepted = unaccepted(), first = starts_with_summary() ? 1 : 0;
+  size_t cut = accepted;
   while (cut > 0 && messages_[cut - 1]["role"].as_str() == "assistant") --cut;
-  if (cut <= (starts_with_summary() ? 1u : 0u)) return false;
+  if (cut <= first) return 0;
 
+  ImageContext context(messages_, messages_.size());
+  std::vector<int64_t> sizes;
+  int64_t sent = 0;
+  for (size_t i = 0; i < messages_.size(); ++i) {
+    sizes.push_back(estimate_tokens(context[i]));
+    if (i < accepted) sent += sizes.back();
+  }
+  // The API has counted what it was sent, so the estimate for a part of it can be put right.
+  const double scale = context_tokens_ > 0 && sent > 0 ? static_cast<double>(context_tokens_) / static_cast<double>(sent) : 1;
+  double kept = 0;
+  for (size_t i = messages_.size(); i-- > first + 1;) {
+    kept += scale * static_cast<double>(sizes[i]);
+    if (kept > static_cast<double>(keep)) break;
+    if (i < cut && starts_reply(i)) cut = i;
+  }
+  return cut;
+}
+
+bool Agent::compact_earlier(size_t cut) {
+  if (cut == 0) return false;
   StreamAccumulator acc{StreamCallbacks{}};
   Rejected rejected;
   if (!request(acc, cut, true, rejected)) {
@@ -252,26 +284,32 @@ bool Agent::compact_earlier() {
   forget_context();
   compact_at_ = compact_threshold();
 
+  // A read that wasn't shown because the lines were earlier in the conversation: they may be in the summary now.
+  const std::string mine = std::string("<") + kNoteTag + " " + code_ + ">\n[pikachu] Not shown again: ";
+  for (size_t i = 1; i < messages_.size(); ++i) {
+    if (messages_[i]["role"].as_str() != "user") continue;
+    Value message = messages_[i];
+    bool renoted = false;
+    for (Value& block : message.find("content")->items_mut())
+      if (block["type"].as_str() == "tool_result" && block["content"].as_str().rfind(mine, 0) == 0) {
+        block.set("content", tagged(kNoteTag, "[pikachu] Not shown: you had read those lines, but that part of the conversation "
+                                               "may have been summarized since. If they aren't above, read them again."));
+        renoted = true;
+      }
+    if (renoted) change(i, 1, {std::move(message)});
+  }
+
   // The last message hasn't been sent yet, so what the summary dropped can still go in it:
   // before a prompt, but after tool results.
   if (unaccepted() < messages_.size()) {
     Value message = messages_.back();
     Array& content = message.find("content")->items_mut();
     const size_t before = content.size();
-    // A read that wasn't shown because the lines were earlier in the conversation: they are in the summary now.
-    bool renoted = false;
-    const std::string mine = std::string("<") + kNoteTag + " " + code_ + ">\n[pikachu] Not shown again: ";
-    for (Value& block : content)
-      if (block["type"].as_str() == "tool_result" && block["content"].as_str().rfind(mine, 0) == 0) {
-        block.set("content", tagged(kNoteTag, "[pikachu] Not shown: those lines were in the part of the conversation that "
-                                               "was just summarized. Read them again if you need them."));
-        renoted = true;
-      }
     const bool results = !content.empty() && content[0]["type"].as_str() == "tool_result";
     size_t at = results ? content.size() : 0;
     for (const std::string& text : deliver(Boundary::Compaction))
       content.insert(content.begin() + static_cast<std::ptrdiff_t>(at++), Value(Object{{"type", "text"}, {"text", text}}));
-    if (content.size() != before || renoted) change(messages_.size() - 1, 1, {std::move(message)});
+    if (content.size() != before) change(messages_.size() - 1, 1, {std::move(message)});
   }
   return true;
 }

@@ -259,7 +259,10 @@ class Agent {
                std::string& error);
   bool summarized(const StreamAccumulator& acc);  // whether a compaction request worked; warns if not
   // Summarizes everything before the model's latest reply. Returns false if it can't.
-  bool compact_earlier();
+  bool compact_earlier(size_t cut);  // everything before the message at `cut`; 0: there is nothing to compact
+  // Where a compaction can cut: at the latest reply, or at an earlier one that leaves at most `keep` tokens after it.
+  size_t compaction_cut(int64_t keep) const;
+  int64_t next_prompt() const;  // tokens in the next request, about: the last one's and what came since
   void compact_if_needed();  // near the limit
   void fold_old_results();   // when that pays; see fold.hpp
   int fold_requests_ = -1000;  // requests_ at the last fold

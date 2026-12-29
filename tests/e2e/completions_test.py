@@ -345,10 +345,36 @@ def test_several_images(stack):
     check("still shown above" in json.dumps(f.bodies[-1]["messages"]), "and hears that one it opens again is still there")
 
 
+def test_small_window(stack):
+    """What a small local model does: long outputs until the window is nearly full, compacted late, the latest kept."""
+    def step(i):
+        def reply(body):
+            size = len(json.dumps(body["messages"]) + json.dumps(body["tools"])) // 4
+            return {"calls": [["bash", {"command": f"seq {i}000 {i}900; echo end {i}"}]],
+                    "usage": {"prompt_tokens": size, "completion_tokens": 20}}
+        return reply
+
+    f = Fixture(stack, [step(i) for i in range(10, 36)] + ["done"])
+    f.configure(models=[{"id": "coder", "contextWindow": 49152, "maxTokens": 4096}])
+    code, out = f.run("-y")
+    size = lambda body: len(json.dumps(body["messages"]) + json.dumps(body["tools"])) // 4
+    check(code == 0 and len(f.summaries) == 1, "a small window is compacted once here", f"{len(f.summaries)} {out[-2000:]}")
+    largest = max(map(size, f.bodies))
+    check(26000 < largest < 33500, "and later than half of it", str(largest))
+    after = next(b["messages"] for b in f.bodies if "THE SUMMARY" in json.dumps(b["messages"]))
+    kept = [m["content"] for m in after if m["role"] == "tool"]
+    summed = [m["content"] for m in f.summaries[0]["messages"] if m["role"] == "tool"]
+    ends = [int(r.split("end ")[1].split()[0]) for r in summed + kept]
+    check(len(kept) >= 2 and ends == list(range(10, 10 + len(ends))), "the latest results stay word for word, the rest is summarized", str(ends))
+    roles = [m["role"] for m in after]
+    check(roles[:2] == ["system", "user"] and roles[2:] == ["assistant", "tool"] * len(kept), "each with its call", str(roles))
+    check("[pikachu folded" not in json.dumps([b["messages"] for b in f.bodies]), "nothing folds in a small window")
+
+
 def test_folding_by_price(stack):
-    def folded(price):
+    def folded(price, **model):
         f = Fixture(stack, [{"calls": [["bash", {"command": f"seq 1 2000; echo end {i}"}]]} for i in range(10)] + ["done"])
-        f.configure(models=[{"id": "coder", "price": price}])
+        f.configure(models=[{"id": "coder", **({"price": price} if price else {}), **model}])
         code, out = f.run("-y")
         results = [m["content"] for m in f.bodies[-1]["messages"] if m["role"] == "tool"]
         check(code == 0 and len(results) == 10, "ten commands ran", out)
@@ -358,6 +384,10 @@ def test_folding_by_price(stack):
     check(marks == [True] * 6 + [False] * 4 and "$" in out, "older results fold where re-reading them costs much", str(marks) + out)
     marks, out = folded({"input": 0.13, "output": 0.59, "cachedInput": 0.002})
     check(not any(marks), "and stay whole where re-reading them costs next to nothing", str(marks) + out)
+    marks, out = folded(None)
+    check(not any(marks), "nor on a server of the user's own, whose tokens are free", str(marks) + out)
+    marks, out = folded({"input": 0.15, "output": 0.5, "cachedInput": 0.03}, contextWindow=49152)
+    check(not any(marks), "nor in a small window, at any price", str(marks) + out)
 
 
 def test_resume_compaction_and_acp(stack):
@@ -429,6 +459,7 @@ with contextlib.ExitStack() as stack:
     test_earlier_reasoning(stack)
     test_several_images(stack)
     test_folding_by_price(stack)
+    test_small_window(stack)
     test_output_by_model(stack)
     test_failures_and_approvals(stack)
     test_configuration_and_models(stack)

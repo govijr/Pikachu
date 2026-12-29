@@ -52,6 +52,7 @@ struct ModelInfo {
   const char* verbosity = "";  // text.verbosity to ask for; "" leaves it to the API
   int64_t context_window = 0;  // tokens; 0 if unknown
   Price price;
+  bool free = false;  // nobody pays for its tokens: a server of the user's own
 };
 
 ModelInfo model_info(const std::string& provider, const std::string& model);

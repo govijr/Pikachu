@@ -121,7 +121,7 @@ Value completions_body(const CompletionsRequest& req, const std::string& instruc
   ImageContext context(history, req.images ? count : 0);
   for (size_t i = 0; i < std::min(count, history.size()); ++i) append_message(context[i], req, messages);
   if (req.summarize) {
-    const Value summary = summary_request();
+    const Value summary = summary_request(req.summary_words);
     messages.push_back(Value(Object{{"role", "user"}, {"content", summary["content"].at(0)["text"]}}));
   }
   Array definitions;
