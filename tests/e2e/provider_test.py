@@ -195,7 +195,7 @@ def test_request():
               if t["name"] in freeform and b["model"].startswith("gpt-") else
               (t["type"] == "function" and t["strict"] is False and t["parameters"]["type"] == "object")
               for t in b["tools"]) and all("eager_input_streaming" not in t for t in b["tools"]) and {t["name"] for t in b["tools"]} ==
-          {"read_file", "write_file", "bash", "process", "more_tools"} | (freeform if b["model"].startswith("gpt-") else {"edit_file"}),
+          {"read_file", "write_file", "bash", "more_tools"} | (freeform if b["model"].startswith("gpt-") else {"edit_file"}),
           "tools are converted, and each model gets those it is best with")
 
 

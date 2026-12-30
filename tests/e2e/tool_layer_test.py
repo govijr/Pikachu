@@ -154,9 +154,9 @@ def test_more_tools():
     check("no tool \"nope\"" in results[2] and "search" in results[2] and 'missing "query"' in results[3] and "secrets" in results[3],
           "mistakes are answered with what there is", str(results[2:]))
     tools = lambda b: [t["name"] for t in b["tools"]]
-    check(tools(api.bodies[0]) == ["read_file", "write_file", "edit_file", "bash", "process", "more_tools"], "a small core", str(tools(api.bodies[0])))
+    check(tools(api.bodies[0]) == ["read_file", "write_file", "edit_file", "bash", "more_tools"], "a small core", str(tools(api.bodies[0])))
     api, _, _ = run(["done"], "--no-save", "--no-undo", "-m", "openai/gpt-x")
-    check(tools(api.bodies[0]) == ["read_file", "write_file", "apply_patch", "bash", "process", "exec", "more_tools"], "GPT gets the tools it knows",
+    check(tools(api.bodies[0]) == ["read_file", "write_file", "apply_patch", "bash", "exec", "more_tools"], "GPT gets the tools it knows",
           str(tools(api.bodies[0])))
 
 

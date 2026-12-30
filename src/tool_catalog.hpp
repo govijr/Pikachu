@@ -1,6 +1,5 @@
 // The agent's own tools as the model sees them: their definitions, which of them a model gets, and the ones it only
-// hears about in a line each. Every definition goes with every request, so the ones a model rarely needs share one
-// small tool, more_tools, which says what they are for and calls them.
+// discovers by name. more_tools describes or runs one without adding its schema to the provider prefix.
 #pragma once
 
 #include <string>

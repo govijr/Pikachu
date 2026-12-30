@@ -386,7 +386,7 @@ benchmark shows it helps.
 - [x] Model profiles (`model_profile.cpp`): one table for what suits a model, found by its name whichever provider serves it:
       how it edits, how much of a long output it is shown and what its cached input usually costs
 - [x] A small core of tools per model (`choose_tools`): GPT models edit with `apply_patch` and get `exec`, others edit with
-      `edit_file`. The rest go through `more_tools`, one definition that lists their signatures, so they cost a line each
+      `edit_file`. The rest go through `more_tools`, which lists names and returns individual signatures on demand
 - [x] Forgiving input (`canonical_input`): other harnesses' argument names and units are converted before anything else sees
       a call. Missing arguments are answered with the whole signature, unknown ones are reported, and a folder argument that
       `bash` would ignore stops the command

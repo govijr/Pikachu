@@ -188,8 +188,14 @@ def test_edit_diagnostics():
           "an edit shows the changed lines and says that the file still parses")
     check("p1.json (1 line)" in patched and "p2.json (3 lines)" in patched and
           "Syntax checks passed: p1.json p2.json" in patched, "a patch confirms each file")
-    check("chain them with exec" in json.dumps(run(["done"], "-m", "openai/gpt-x").bodies[0]) and
-          "chain them with exec" not in json.dumps(api.bodies[0]), "the prompt says to chain known steps with exec, to models that have it")
+    gpt = run(["done"], "-m", "openai/gpt-x").bodies[0]["system"][0]["text"]
+    other = api.bodies[0]["system"][0]["text"]
+    check("Use exec to chain tools" in gpt and "Use exec to chain tools" not in other,
+          "only models with direct exec get the chaining hint")
+    check(all(word in other for word in ("<tools>", "<rules>", "<model>", "<cwd>", "old_string", "more_tools"))
+          and "old_string" not in gpt and "apply_patch" in gpt and "PI_*" not in other,
+          "prompt matches the exposed editor and Pikachu environment")
+    check(len(other) < 2500, "the default system prompt stays compact")
 
 
 def test_compaction_and_resume():

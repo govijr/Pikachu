@@ -439,10 +439,10 @@ def test_processes():
     def gone(name):
         return wait_for(lambda: not alive(f"{ws}/{name}") and not alive(f"{ws}/{name}_job"))
 
-    code, out, api = one_shot([[start("p1")], [["process", {"id": 1, "wait_ms": 0}]], "done"], "-y")
+    code, out, api = one_shot([[start("p1")], [["more_tools", {"tool": "process", "input": {"id": 1, "wait_ms": 0}}]], "done"], "-y")
     first, second = (r["content"] for r in api.results())
     check(code == 0 and "started" in first and "[process 1: still running; full output: " in first and
-          "(no new output)" in second, "a command can outlive its wait", out + first + second)
+          "Manage it via more_tools" in first and "(no new output)" in second, "a command can outlive its wait", out + first + second)
     log = re.search("full output: ([^]]+)", first).group(1)
     check("left running" in out and alive(f"{ws}/p1") and alive(f"{ws}/p1_job") and os.path.exists(log),
           "processes and their logs outlive a single prompt", out)

@@ -94,9 +94,9 @@ void offers() {
     return out;
   };
   for (const char* gpt : {"gpt-6.3-astra", "openai/gpt-5", "codex-mini"})
-    expect(names(choose_tools(all, gpt)) == "read_file write_file apply_patch bash process exec more_tools | search", std::string(gpt) + ": " + names(choose_tools(all, gpt)));
+    expect(names(choose_tools(all, gpt)) == "read_file write_file apply_patch bash exec more_tools | search process", std::string(gpt) + ": " + names(choose_tools(all, gpt)));
   for (const char* other : {"claude-opus-5-5", "z-ai/glm-5.3-flash", "deepseek-v4.1-flash"})
-    expect(names(choose_tools(all, other)) == "read_file write_file edit_file bash process more_tools | search exec", std::string(other) + ": " + names(choose_tools(all, other)));
+    expect(names(choose_tools(all, other)) == "read_file write_file edit_file bash more_tools | search process exec", std::string(other) + ": " + names(choose_tools(all, other)));
 
   size_t before = 0, after = 0;
   for (const json::Value& t : all) before += t.dump().size();
@@ -105,7 +105,7 @@ void offers() {
   expect(after < before * 3 / 4, "fewer bytes with every request: " + std::to_string(after) + " of " + std::to_string(before));
   const json::Value& more = choice.offered.back();
   expect(on_demand_tools(more) == choice.on_demand, "a saved conversation still knows them");
-  expect(has(more["description"].as_str(), "search(mode?, query?, glob?, offset?)") && has(more["description"].as_str(), "exec(code)"), "how to call each");
+  expect(!has(more.dump(), "wait_ms") && !has(more.dump(), "exec(code)") && more.dump().size() < 450, "only names before lookup");
   expect(choose_tools({*local_tool("bash")}, "x").offered.size() == 1, "no more_tools for nothing");
 
   std::string tool;
@@ -116,7 +116,7 @@ void offers() {
   expect(!unwrap_call(kMoreTools, parse(R"({"tool":"search"})"), tool, input), "no input asks what it takes");
   for (const char* no : {R"({"tool":"mcp__a__b","input":{"x":1}})", R"({"tool":"more_tools","input":{"tool":"bash"}})", R"({"tool":"nope","input":{"x":1}})"})
     expect(!unwrap_call(kMoreTools, parse(no), tool, input), std::string("not a tool of its own: ") + no);
-  expect(has(describe_tool(*local_tool("web_fetch")), "untrusted") && has(more["description"].as_str(), "exec(code)"), "warnings stay");
+  expect(has(describe_tool(*local_tool("web_fetch")), "untrusted") && has(describe_tool(*local_tool("exec")), "exec(code)"), "full descriptions on demand");
 }
 
 void edits() {

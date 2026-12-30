@@ -143,10 +143,12 @@ account. Requests count towards your plan's limits. pikachu never reads Codex's 
 
 ### Tools
 
-Every request carries the definitions of the model's tools, so a model gets a small core: `read_file`, `write_file`,
-`bash`, `process`, and the way of editing it is best with. That is `apply_patch` for GPT models, which also get `exec`,
-and `edit_file` for all others. The rest (`search`, `web_search`, `web_fetch`, and `exec` for other models) share one tool,
-`more_tools`, which says in a line each what they are for and calls them. They are approved and shown under their own names.
+Pikachu sends `read_file`, `write_file`, `bash` and an editor with each request. GPT models get
+`apply_patch` and a direct `exec` tool. Other models get `edit_file`. A small `more_tools` definition
+lists available extras by name, including `process`, `search`, enabled web tools and, for other models, `exec`
+when available. A call like `{"tool":"search"}` returns the instructions. A call like
+`{"tool":"search","input":{"query":"TODO"}}` runs it directly with the usual approval checks.
+A long-running command returns a ready-to-use example with its process ID.
 
 Up to four reads (files, searches, web pages and read-only commands) in one reply can run together.
 Other shell commands run in order unless each independent call sets `parallel: true` or an `exec` script

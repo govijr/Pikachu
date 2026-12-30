@@ -375,7 +375,7 @@ def test_budgets(stack):
         check(trial["exit"] == 0 and trial["replies"] == 27 and trial["rejected"] == 0 and trial["summaries"] > 0,
               "strict server accepts every request with usage=" + str(usage), str(trial))
     f = Fixture(stack, [{"calls": [["bash", {"command": f"seq {i}000 {i}900"}]], "usage": {}}
-                        for i in range(10, 22)] + [{"text": "done", "usage": {}}])
+                        for i in range(10, 26)] + [{"text": "done", "usage": {}}])
     f.configure(models=[{"id": "coder", "contextWindow": 49152, "maxTokens": 40000}])
     f.env["PIKACHU_USAGE_LOG"] = str(f.home / "usage")
     code, out = f.run("-y", "--atif", str(f.home / "trace"), "-e", "max")
