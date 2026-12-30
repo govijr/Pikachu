@@ -199,6 +199,8 @@ benchmark shows it helps.
 - [x] Ctrl-C interrupts streams and commands
 - [x] One-shot mode (`pikachu "prompt"`) and interactive REPL. One-shot exits 0 only when the turn finished (`end_turn`), 130 if
       interrupted, otherwise 1; `--max-turns` limits model requests per prompt
+- [x] Optional `--deadline` reminders after tool results, plus bounded hints on recurring tool failures
+      and redundant observations. Usage logs include requested and effective effort, timing and hint counts.
 - [x] Unit tests and CLI end-to-end tests against a mock API (`cli_test.py`), both in CTest; ASan/UBSan build.
       The other scripts in `tests/e2e` are run by hand.
 
@@ -326,10 +328,10 @@ benchmark shows it helps.
       length from which the model's prices go up (150K tokens if the window isn't known;
       `--compact-at`/`PIKACHU_COMPACT_AT` sets another share or a number of tokens instead; the window is from `PIKACHU_CONTEXT_WINDOW`,
       models.json or the catalog, or learned from a "too long" error that states it, until the model changes),
-      or if a request turns out to be too
-      long, pikachu summarizes everything before the model's latest reply. That is exactly what an earlier request
-      sent, so it fits, and thinking in the kept messages stays valid. If it fails, pikachu carries on and tries
-      again 50K tokens later. `/compact` (also in ACP) summarizes everything. `--no-compact` turns off automatic
+      pikachu summarizes an earlier complete request and retains recent replies with their results. Small
+      windows can compact later than halfway. Missing usage falls back to local estimates, and the generation
+      budget shrinks with remaining space where the provider takes an explicit limit. After a failed summary,
+      retry after another eighth of the threshold or 50K tokens, whichever comes first. `/compact` (also in ACP) summarizes everything. `--no-compact` turns off automatic
       compaction. Token totals include summaries (`usage.iterations`) and replies that were cut off
 - [x] Compaction trigger follows the context window (`PIKACHU_CONTEXT_WINDOW`, or learned from errors)
 - [x] Prompt caching per provider and model from a catalog (`catalog.cpp`): how it's asked for, `PIKACHU_CACHE_RETENTION`
@@ -384,7 +386,7 @@ benchmark shows it helps.
 - [x] Model profiles (`model_profile.cpp`): one table for what suits a model, found by its name whichever provider serves it:
       how it edits, how much of a long output it is shown and what its cached input usually costs
 - [x] A small core of tools per model (`choose_tools`): GPT models edit with `apply_patch` and get `exec`, others edit with
-      `edit_file`. The rest go through `more_tools`, one definition that lists their signatures, so they cost a line each
+      `edit_file`. The rest go through `more_tools`, which lists names and returns individual signatures on demand
 - [x] Forgiving input (`canonical_input`): other harnesses' argument names and units are converted before anything else sees
       a call. Missing arguments are answered with the whole signature, unknown ones are reported, and a folder argument that
       `bash` would ignore stops the command
@@ -412,7 +414,8 @@ benchmark shows it helps.
       result lists what was already changed. Adds over an existing file get the `write_file` guard. Approvals, always-allow,
       team file scopes, `AGENTS.md` loading, the read ledger and syntax checks treat every file it names
 - [x] The model can group independent calls or make them separately. Up to four reads (read-only commands included) or
-      eight commands overlap. Reads and commands don't mix, and a command that looks like a step for others keeps its
+      eight explicitly grouped commands overlap (`parallel: true` or `Promise.all` in a script).
+      Other commands run in order. Reads and commands don't mix, and a command that looks like a step for others keeps its
       place (`is_setup_command`). Commands that run together are observed, saved for undo and reported as one.
       Responses Lite accepts one top-level call. The Responses API request omits reasoning summaries and retains
       the selected effort and encrypted reasoning replay.

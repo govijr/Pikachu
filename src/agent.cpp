@@ -238,7 +238,7 @@ std::string Agent::undone_note() const {
 void Agent::record(size_t at, size_t remove, const Array& add) {
   if (cfg_.trajectory.empty()) return;
   if (!trajectory_) trajectory_ = std::make_unique<Trajectory>(cfg_.trajectory, session_);
-  trajectory_->setup(cfg_.model, cfg_.effort, system_, tools_);
+  trajectory_->setup(cfg_.model, sent_effort_, system_, tools_);
   trajectory_->changed(at, messages_.size(), remove, add);
   write_trajectory(!add.empty() && add[0]["role"].as_str() == "assistant");  // its calls may run for long
 }

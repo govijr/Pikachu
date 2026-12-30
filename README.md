@@ -143,13 +143,16 @@ account. Requests count towards your plan's limits. pikachu never reads Codex's 
 
 ### Tools
 
-Every request carries the definitions of the model's tools, so a model gets a small core: `read_file`, `write_file`,
-`bash`, `process`, and the way of editing it is best with. That is `apply_patch` for GPT models, which also get `exec`,
-and `edit_file` for all others. The rest (`search`, `web_search`, `web_fetch`, and `exec` for other models) share one tool,
-`more_tools`, which says in a line each what they are for and calls them. They are approved and shown under their own names.
+Pikachu sends `read_file`, `write_file`, `bash` and an editor with each request. GPT models get
+`apply_patch` and a direct `exec` tool. Other models get `edit_file`. A small `more_tools` definition
+lists available extras by name, including `process`, `search`, enabled web tools and, for other models, `exec`
+when available. A call like `{"tool":"search"}` returns the instructions. A call like
+`{"tool":"search","input":{"query":"TODO"}}` runs it directly with the usual approval checks.
+A long-running command returns a ready-to-use example with its process ID.
 
-Independent calls in one reply run at the same time: up to four reads (files, searches, web pages and read-only commands),
-or up to eight commands. A command that may prepare something for the next one keeps its place: git changes, making,
+Up to four reads (files, searches, web pages and read-only commands) in one reply can run together.
+Other shell commands run in order unless each independent call sets `parallel: true` or an `exec` script
+groups them with `Promise.all`. Up to eight such commands can overlap. A command that may prepare something for the next one keeps its place: git changes, making,
 moving or deleting files, installs, builds, and anything that writes its output to a file. So does everything after an edit,
 and any call that needs approval. Results come back in the order of the calls. Files changed by commands that ran together
 are reported once, with the last of them, and one undo takes them all back.
@@ -488,7 +491,10 @@ patch, every file it names must be one). Files outside it
   settings. Reply records include `first_delta_ms`, `first_text_ms` and `first_tool_ms` when observed. These measure
   time from the start of that HTTP attempt to the first corresponding callback. `tool_ms` measures cumulative
   execution time including waits, excluding approvals. `parallel_reads` and `parallel_commands` count those that
-  ran alongside another.
+  ran alongside another. Each row records the build version, requested `effort`, `effective_effort` sent to the
+  provider (null when omitted), `context_window`, `estimated_input` and `output_limit`. Estimated input is kept
+  separate from reported tokens even when the server omits usage. Turn counters include `turn_ms`, `tool_failures`,
+  `stall_hints` and `deadline_hints`.
   `cost_usd` is what the request costs at the provider's list prices, for models priced in `src/catalog.cpp`
   (it is left out for other models). Set `PIKACHU_USAGE_LOG` to another file, or to `off`. ACP clients get the token counts with each prompt's response.
 - Prompt caching follows a catalog of providers and models (`src/catalog.cpp`), since each one asks for it
@@ -521,7 +527,9 @@ patch, every file it names must be one). Files outside it
   about 83,000 tokens for Claude Haiku 5.5). `--compact-at` or `PIKACHU_COMPACT_AT` replaces all of that: a share such
   as `70%`, or a number of tokens such as `300000` (kept under 95% of a known window). The window comes from
   `PIKACHU_CONTEXT_WINDOW`, else `models.json` or the catalog, else a "too long" error that states it, so pikachu
-  compacts before reaching it again. On a window under 128,000 tokens, half would be too early: there it starts at 64,000
+  compacts before reaching it again. When usage is missing, a local estimate tracks the conversation.
+  For requests with an explicit output limit, Pikachu reduces that limit as the estimated prompt approaches
+  the context window. On a window under 128,000 tokens, half would be too early: there it starts at 64,000
   tokens, or 16,384 (or the model's `maxTokens`, if that is more) before the end. For a 49,152-token window, that is 32,768.
 - Automatic compaction keeps the latest messages word for word, up to a fifth of where it starts and 20,000 tokens at most,
   and has the model summarize the rest: goal, what is done, facts with their source, next steps. The summary is asked to
@@ -570,6 +578,13 @@ patch, every file it names must be one). Files outside it
 
 `pikachu "prompt"` exits 0 only if the turn finished, 130 if interrupted, and 1 otherwise (API error, refusal, denied
 tool call, a limit, or a reply that was cut off). `--max-turns <n>` stops after n model requests.
+
+`--deadline <seconds>` gives the model a time budget for each prompt. Pikachu reminds it after a tool batch
+when 20% or less remains and once when time runs out. Use an external timeout for a hard stop, since a model
+request or command can still be running at the deadline. Without this flag there is no time budget.
+Pikachu also flags repeated identical failures or redundant reads after three matching results in ten recent
+calls. Successful file edits clear the history. These hints are limited to three per turn and never start
+an extra request.
 
 ### Web search
 

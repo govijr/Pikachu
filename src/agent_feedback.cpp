@@ -66,6 +66,9 @@ ToolResult Agent::execute(const std::string& name, const json::Value& input, boo
       if (res.text.empty() && !res.content.is_array()) res.text = std::move(note);
       else append_note(res, note);
     }
+    if (name == "bash" && res.process && on_demand_.contains("process"))
+      append_note(res, tagged(kNoteTag, "Manage it via more_tools {\"tool\":\"process\",\"input\":{\"id\":" +
+                                          std::to_string(res.process) + "}}. Optional: wait_ms, input (tty), stop."));
     if (cfg_.instructions && !res.is_error)
       if (std::string text = report(instructions_.for_tool(name, input)); !text.empty()) append_note(res, text);
     return res;

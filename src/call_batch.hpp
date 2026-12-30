@@ -18,7 +18,7 @@ enum class Together : uint8_t {
   Reads,     // changes nothing: file reads, searches, web reads and read-only commands
   Commands,  // a command that can take a while and doesn't look like a step for the next one, such as a test run
 };
-Together together(const std::string& tool, const json::Value& input);
+Together together(const std::string& tool, const json::Value& input, bool explicit_group = false);
 // Whether a command prepares something that others may need, so it has to keep its place: git changes, making or moving
 // files, installs, builds, writing output to a file, or stopping something. A guess from its words, on the safe side.
 bool is_setup_command(const std::string& command);

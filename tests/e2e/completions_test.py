@@ -53,6 +53,7 @@ def completion(step):
 class Fixture:
     def __init__(self, stack, script=("done",)):
         self.bodies, self.headers, self.summaries, self.paths = [], [], [], []
+        self.strict_window, self.rejected = 0, 0
         self.script = script
         fixture = self
 
@@ -77,6 +78,10 @@ class Fixture:
                 fixture.paths.append(self.path)
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fixture.headers.append({k.lower(): v for k, v in self.headers.items()})
+                if fixture.strict_window and prompt_size(body) + body["max_tokens"] > fixture.strict_window:
+                    fixture.rejected += 1
+                    msg = f"maximum context length is {fixture.strict_window} tokens"
+                    return self.answer(400, json.dumps({"error": {"message": msg}}).encode(), "application/json")
                 if body.get("tool_choice") == "none":
                     fixture.summaries.append(body)
                     return self.answer(200, completion("THE SUMMARY"))
@@ -345,6 +350,53 @@ def test_several_images(stack):
     check("still shown above" in json.dumps(f.bodies[-1]["messages"]), "and hears that one it opens again is still there")
 
 
+def prompt_size(body):
+    return len(json.dumps([body["messages"], body["tools"]])) // 4
+
+
+def strict_window_probe(stack, usage):
+    """Replay an identical workload against any build with no external provider."""
+    def step(i):
+        def reply(body):
+            tokens = {"prompt_tokens": prompt_size(body), "completion_tokens": 20} if usage else {}
+            return {"calls": [["bash", {"command": f"seq {i}000 {i}917; echo end {i}"}]], "usage": tokens}
+        return reply
+
+    f = Fixture(stack, [step(i) for i in range(10, 36)] + ["done"])
+    f.strict_window = 49152
+    f.configure(models=[{"id": "coder", "contextWindow": f.strict_window, "maxTokens": 40000}])
+    code, _ = f.run("-y", "--max-turns", "30")
+    return dict(usage=usage, exit=code, replies=len(f.bodies), rejected=f.rejected, summaries=len(f.summaries))
+
+
+def test_budgets(stack):
+    for usage in (True, False):
+        trial = strict_window_probe(stack, usage)
+        check(trial["exit"] == 0 and trial["replies"] == 27 and trial["rejected"] == 0 and trial["summaries"] > 0,
+              "strict server accepts every request with usage=" + str(usage), str(trial))
+    f = Fixture(stack, [{"calls": [["bash", {"command": f"seq {i}000 {i}900"}]], "usage": {}}
+                        for i in range(10, 26)] + [{"text": "done", "usage": {}}])
+    f.configure(models=[{"id": "coder", "contextWindow": 49152, "maxTokens": 40000}])
+    f.env["PIKACHU_USAGE_LOG"] = str(f.home / "usage")
+    code, out = f.run("-y", "--atif", str(f.home / "trace"), "-e", "max")
+    rows = [json.loads(line) for line in (f.home / "usage").read_text().splitlines()]
+    steps = json.loads((f.home / "trace").read_text())["steps"]
+    check(code == 0 and len(f.summaries) >= 1 and len(rows) == len(f.bodies) + len(f.summaries),
+          "missing usage still triggers compaction and records requests", out[-500:])
+    check(all(r["effective_effort"] is None and r["effort"] == "max" for r in rows) and
+          not any("reasoning_effort" in s for s in steps), "omitted effort is not attributed to the model")
+    check(all(r["input"] == 0 and r["output"] == 0 for r in rows if r["kind"] == "reply"),
+          "estimated tokens never appear as billed tokens")
+    check(any(b["max_tokens"] < 40000 for b in f.bodies) and
+          all(len(json.dumps([b["messages"], b["tools"]])) // 4 + b["max_tokens"] <= 49152
+              for b in f.bodies + f.summaries), "the output budget leaves space for the input")
+    f = Fixture(stack)
+    f.env.update(LYBER_API_KEY="FAKE", LYBER_BASE_URL=f.url + "/v1", PIKACHU_USAGE_LOG=str(f.home / "usage"))
+    code, out = f.run("-e", "medium", provider="lyber")
+    row = json.loads((f.home / "usage").read_text())
+    check(code == 0 and row["effective_effort"] == "high" and row["effort"] == "medium", "effort aliases are logged separately")
+
+
 def test_small_window(stack):
     """What a small local model does: long outputs until the window is nearly full, compacted late, the latest kept."""
     def step(i):
@@ -454,12 +506,17 @@ def test_resume_compaction_and_acp(stack):
 
 
 with contextlib.ExitStack() as stack:
+    if "--probe" in sys.argv:
+        for usage in (True, False):
+            print(json.dumps(strict_window_probe(stack, usage)))
+        sys.exit(0)
     test_native_and_protocols(stack)
     test_tools_and_keys(stack)
     test_earlier_reasoning(stack)
     test_several_images(stack)
     test_folding_by_price(stack)
     test_small_window(stack)
+    test_budgets(stack)
     test_output_by_model(stack)
     test_failures_and_approvals(stack)
     test_configuration_and_models(stack)

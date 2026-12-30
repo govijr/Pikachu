@@ -26,14 +26,14 @@ ToolContext Agent::command_context() {
 }
 
 void Agent::start_alongside(const std::string& name, const Value& input, CallRun& run, const std::vector<NextCall>& next, bool nested) {
-  const Together kind = together(name, input);
+  const Together kind = together(name, input, nested);
   if (kind == Together::Alone || !run.batch->empty()) return;
   const bool commands = kind == Together::Commands;
   if (commands && hooked(HookEvent::PostTool, name)) return;  // a hook may look at the files each command left
   for (const NextCall& call : next) {
     const Value& in = *call.input;
     // The first call that has to wait keeps its place, and so does everything after it.
-    if (together(call.name, in) != kind || hooked(HookEvent::PreTool, call.name) || cancel_->load() || send_now()) return;
+    if (together(call.name, in, nested) != kind || hooked(HookEvent::PreTool, call.name) || cancel_->load() || send_now()) return;
     if (const Value* definition = local_tool(call.name); definition && !check_input(*definition, in).problem.empty()) return;
     if (!refuse(call.name, in).empty() || classify(call.name, in).approval) return;
     ToolContext ctx = call.name == "bash" ? command_context() : ToolContext{cfg_.cwd, cancel_};

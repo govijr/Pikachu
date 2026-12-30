@@ -121,7 +121,18 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
   const CacheInfo& cache = info_.cache;
   const std::string kept = retention();
   const int configured_limit = configured_output_limit(cfg_.provider, cfg_.model, cfg_.max_tokens);
-  const int output_limit = configured_limit ? configured_limit : cfg_.max_tokens;
+  int output_limit = configured_limit ? configured_limit : cfg_.max_tokens;
+  if (!warm) {
+    estimated_input_ = estimate_prompt(count) + (compact_now ? 512 : 0);
+    // Keep room for wire formatting and tokenizer error. Shrink an oversized generation
+    // allowance before dropping useful history, including on the summary request itself.
+    if (window_ > 0) {
+      const int64_t margin = std::clamp<int64_t>(window_ / 32, 128, 2048);
+      output_limit = static_cast<int>(std::clamp<int64_t>(window_ - estimated_input_ - margin, 1, output_limit));
+    }
+    sent_limit_ = output_limit;
+    sent_effort_.clear();
+  }
   if (cfg_.api == Api::OpenAICompletions) {
     CompletionsRequest req{cfg_.model, request_effort(), output_limit, false, false, compact_now, cfg_.completions};
     if (reasoning_refused_) req.compat.reasoning_replay = false;
@@ -136,6 +147,7 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
       body.set("temperature", 1.0);
       body.set("top_p", 1.0);
     }
+    if (!warm) sent_effort_ = body["reasoning_effort"].as_str();
     return body.dump();
   }
   if (cfg_.api == Api::OpenAIResponses) {
@@ -165,14 +177,20 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
     const std::string& instructions = system_.at(0)["text"].as_str();
     Value body = responses_body(req, instructions, tools_);
     if (configured_limit) body.set("max_output_tokens", output_limit);
+    if (!warm) {
+      if (!configured_limit) sent_limit_ = 0;  // some servers reject this parameter
+      sent_effort_ = body["reasoning"]["effort"].as_str();
+    }
     Array input;
     InputWriter writer(cfg_.model, req.custom_tools);
     ImageContext context(messages_, count);
     if (Value offered = tools_item(req, tools_); !offered.is_null()) input.push_back(std::move(offered));
     if (instructions_in_input(cfg_.model)) input.push_back(developer_item(instructions));
     for (size_t i = 0; i < count; ++i) {
-      if (const Value* e = messages_[i].find("effort"); e && info_.effort_updates)
+      if (const Value* e = messages_[i].find("effort"); e && info_.effort_updates) {
         input.push_back(Value(Object{{"type", "configuration_update"}, {"reasoning", Value(Object{{"effort", *e}})}}));
+        if (!warm) sent_effort_ = e->as_str();
+      }
       writer.append(context[i], input);
     }
     if (compact_now) input.push_back(summary_request(CompactionPolicy::summary_words(compact_threshold())));
@@ -193,6 +211,15 @@ std::string Agent::build_body(size_t count, bool compact_now, bool warm) {
   }
   if (cfg_.messages.thinking)
     body.emplace_back("thinking", Value(Object{{"type", "adaptive"}, {"display", cfg_.show_thinking ? "summarized" : "omitted"}}));
+  if (!warm && cfg_.messages.effort) {
+    sent_effort_ = request_effort();
+    if (info_.effort_updates)
+      for (size_t i = count; i-- > 0;)
+        if (const Value* e = messages_[i].find("effort")) {
+          sent_effort_ = e->as_str();
+          break;
+        }
+  }
   if (cfg_.messages.effort) body.emplace_back("output_config", Value(Object{{"effort", request_effort()}}));
   body.emplace_back("system", system_);
   body.emplace_back("tools", tools_);
@@ -437,13 +464,24 @@ void Agent::log_usage(const Usage& u, const char* kind, bool ok, long status, si
   const std::optional<double> cost = request_cost(info_, u, retention() == "long");  // list prices
   if (prompt || u.output) ++(cost ? priced_requests_ : unpriced_requests_);
   if (cost) cost_ += *cost;
-  if (cfg_.usage_log.empty() || (!prompt && !u.output && ok)) return;
-  // Numbers only, never content: so that where the tokens went can be worked out afterwards.
+  if (cfg_.usage_log.empty()) return;
+  // Warming replays the previous prompt without generating output.
+  const bool warm = std::string_view(kind) == "warm";
   Value line(Object{{"time", static_cast<double>(std::time(nullptr))},
                     {"session", session_},
                     {"provider", cfg_.provider},
                     {"model", cfg_.model},
+                    {"version", PIKACHU_VERSION},
                     {"effort", cfg_.effort},
+                    {"effective_effort", sent_effort_.empty() ? Value() : Value(sent_effort_)},
+                    {"output_limit", warm ? Value(0) : sent_limit_ ? Value(sent_limit_) : Value()},
+                    {"context_window", window_},
+                    {"estimated_input", warm ? Value() : Value(estimated_input_)},
+                    {"turn_ms", progress_.elapsed_ms()},
+                    {"deadline_seconds", cfg_.deadline_seconds},
+                    {"deadline_hints", progress_.reminders},
+                    {"stall_hints", progress_.stalls},
+                    {"tool_failures", progress_.failures},
                     {"kind", kind},
                     {"ok", ok},
                     {"request_bytes", bytes},
@@ -494,7 +532,8 @@ void Agent::note_usage(const Usage& u, bool compact_now, bool ok, long status, s
   const auto now = std::chrono::steady_clock::now();
   const int64_t prompt = u.input + u.cache_read + u.cache_write;
   log_usage(u, compact_now ? "summary" : "reply", ok, status, bytes, elapsed_ms);
-  if (trajectory_ && (prompt || u.output)) trajectory_->used(u, request_cost(info_, u, retention() == "long"));
+  if (trajectory_ && (ok || prompt || u.output))
+    trajectory_->used(u, prompt || u.output ? request_cost(info_, u, retention() == "long") : std::nullopt);
   if (ok && !compact_now) last_prompt_ = prompt;
   if (!ok || prompt == 0) return;  // says nothing about the cache
 

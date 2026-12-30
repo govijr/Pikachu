@@ -212,6 +212,7 @@ std::string Agent::run_turn(json::Array user_content) {
   for (const Value& b : user_content)
     if (title.empty()) title = b["text"].as_str().substr(0, 400);
   if (messages_.empty()) start_saving(title);
+  progress_.begin(cfg_.deadline_seconds);
   request_.clear();
   for (const Value& b : user_content)
     if (const std::string& text = b["text"].as_str(); !text.empty()) request_ += (request_.empty() ? "" : "\n\n") + untagged(text);
@@ -225,6 +226,9 @@ std::string Agent::run_turn(json::Array user_content) {
   std::string did;  // what tools may have changed, in case this turn has to be undone
   feedback_.begin_batch();
   std::vector<std::string> notes = deliver(Boundary::TurnStart);
+  if (cfg_.deadline_seconds)
+    notes.push_back(tagged(kNoteTag, "[pikachu] Time budget for this turn: " + std::to_string(cfg_.deadline_seconds) +
+                                        " seconds. Leave time to verify the result."));
   if (!hook_notes.empty()) notes.push_back(tagged(kNoteTag, hook_notes));
   // These are only sent once, even if the prompt is undone: they may be why.
   Array attached;
@@ -310,7 +314,11 @@ std::string Agent::run_turn(json::Array user_content) {
     new_message = false;
     known_mcp_.defined.insert(known_mcp_.unread.begin(), known_mcp_.unread.end());
     known_mcp_.unread.clear();
-    context_tokens_ = acc.usage.input + acc.usage.cache_read + acc.usage.cache_write + acc.usage.output;
+    const int64_t reported = acc.usage.input + acc.usage.cache_read + acc.usage.cache_write;
+    // A usage-less stream still consumed the prompt and produced a reply. Never bill the estimate.
+    context_tokens_ = (reported ? reported : estimated_input_) + acc.usage.output;
+    if (!acc.usage.output)
+      for (const auto& block : acc.blocks) context_tokens_ += static_cast<int64_t>(block.dump().size() / 3 + 1);
 
     if (acc.stop_reason == "refusal") {
       // A refusal can cut a tool call off mid-input, and what led to it would probably be refused
@@ -416,6 +424,14 @@ std::string Agent::run_turn(json::Array user_content) {
             next.push_back({calls[j].block, calls[j].id, calls[j].name, &calls[j].input});
           return next;
         });
+      }
+      if (not_run.empty() && !stop) {
+        const std::string hint = progress_.observe(name, input, res);
+        if (!hint.empty()) append_note(res, tagged(kNoteTag, "[pikachu] " + hint));
+        if (pos + 1 == calls.size()) {
+          const std::string reminder = progress_.reminder();
+          if (!reminder.empty()) append_note(res, tagged(kNoteTag, "[pikachu] " + reminder));
+        }
       }
       // What happened meanwhile is told once all the commands that ran together are done.
       if (!batch.commands_left())

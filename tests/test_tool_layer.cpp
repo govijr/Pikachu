@@ -14,6 +14,7 @@
 #include "tool_args.hpp"
 #include "tool_catalog.hpp"
 #include "tools.hpp"
+#include "turn_progress.hpp"
 
 using namespace ax;
 
@@ -93,9 +94,9 @@ void offers() {
     return out;
   };
   for (const char* gpt : {"gpt-6.3-astra", "openai/gpt-5", "codex-mini"})
-    expect(names(choose_tools(all, gpt)) == "read_file write_file apply_patch bash process exec more_tools | search", std::string(gpt) + ": " + names(choose_tools(all, gpt)));
+    expect(names(choose_tools(all, gpt)) == "read_file write_file apply_patch bash exec more_tools | search process", std::string(gpt) + ": " + names(choose_tools(all, gpt)));
   for (const char* other : {"claude-opus-5-5", "z-ai/glm-5.3-flash", "deepseek-v4.1-flash"})
-    expect(names(choose_tools(all, other)) == "read_file write_file edit_file bash process more_tools | search exec", std::string(other) + ": " + names(choose_tools(all, other)));
+    expect(names(choose_tools(all, other)) == "read_file write_file edit_file bash more_tools | search process exec", std::string(other) + ": " + names(choose_tools(all, other)));
 
   size_t before = 0, after = 0;
   for (const json::Value& t : all) before += t.dump().size();
@@ -104,7 +105,7 @@ void offers() {
   expect(after < before * 3 / 4, "fewer bytes with every request: " + std::to_string(after) + " of " + std::to_string(before));
   const json::Value& more = choice.offered.back();
   expect(on_demand_tools(more) == choice.on_demand, "a saved conversation still knows them");
-  expect(has(more["description"].as_str(), "search(mode?, query?, glob?, offset?)") && has(more["description"].as_str(), "exec(code)"), "how to call each");
+  expect(!has(more.dump(), "wait_ms") && !has(more.dump(), "exec(code)") && more.dump().size() < 450, "only names before lookup");
   expect(choose_tools({*local_tool("bash")}, "x").offered.size() == 1, "no more_tools for nothing");
 
   std::string tool;
@@ -115,7 +116,7 @@ void offers() {
   expect(!unwrap_call(kMoreTools, parse(R"({"tool":"search"})"), tool, input), "no input asks what it takes");
   for (const char* no : {R"({"tool":"mcp__a__b","input":{"x":1}})", R"({"tool":"more_tools","input":{"tool":"bash"}})", R"({"tool":"nope","input":{"x":1}})"})
     expect(!unwrap_call(kMoreTools, parse(no), tool, input), std::string("not a tool of its own: ") + no);
-  expect(has(describe_tool(*local_tool("web_fetch")), "untrusted") && has(more["description"].as_str(), "exec(code)"), "warnings stay");
+  expect(has(describe_tool(*local_tool("web_fetch")), "untrusted") && has(describe_tool(*local_tool("exec")), "exec(code)"), "full descriptions on demand");
 }
 
 void edits() {
@@ -163,7 +164,8 @@ void edits() {
 }
 
 void sharing_time() {
-  auto kind = [](const char* command) { return together("bash", json::Value(json::Object{{"command", command}})); };
+  expect(together("bash", parse(R"({"command":"python3 generate.py"})")) == Together::Alone, "unknown side effects stay ordered");
+  auto kind = [](const char* command) { return together("bash", json::Value(json::Object{{"command", command}, {"parallel", true}})); };
   for (const char* c : {"npm test", "pytest tests/create", "python3 check.py --all", "cd web && npm run lint", "curl -s localhost:8080/health",
                         "go vet ./... 2>&1 | tail -5", "FOO=1 ./run-tests.sh > /dev/null", "cargo test", "ruff check ."})
     expect(kind(c) == Together::Commands, std::string("can share its time: ") + c);
@@ -222,7 +224,25 @@ void model_profiles() {
          "bash says how much each model is shown");
 }
 
+void progress_hints() {
+  using namespace std::chrono_literals;
+  TurnProgress p;
+  const auto t = TurnProgress::Clock::now();
+  p.begin(100, t);
+  expect(p.reminder(t + 79s).empty() && !p.reminder(t + 80s).empty() && p.reminder(t + 81s).empty(), "one warning near deadline");
+  expect(!p.reminder(t + 100s).empty() && p.reminder(t + 110s).empty(), "one expiry reminder");
+  p.begin(0, t);
+  expect(p.reminder(t + 999s).empty(), "no default deadline");
+  auto read = [&] { return p.observe("read_file", parse("{}"), ToolResult{"same"}); };
+  expect(read().empty() && read().empty(), "two reads are fine");
+  p.observe("edit_file", parse("{}"), ToolResult{"edited"});
+  expect(read().empty() && read().empty() && !read().empty(), "edits reset repetition tracking");
+  for (int i = 0; i < 5; ++i)
+    expect(p.observe("process", parse("{}"), ToolResult{"waiting"}).empty(), "polling is fine");
+}
+
 int main() {
+  progress_hints();
   model_profiles();
   names_from_other_harnesses();
   bad_arguments();

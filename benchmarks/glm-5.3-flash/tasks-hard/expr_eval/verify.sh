@@ -1,5 +1,7 @@
 #!/bin/bash
 set -e
+errfile=$(mktemp "${TMPDIR:-/tmp}/exprerr.XXXXXXXX")
+trap 'rm -f "$errfile"' EXIT
 fail() { echo "FAIL: $1"; exit 1; }
 check() {
   local e="$1" exp="$2" got rc=0
@@ -9,10 +11,10 @@ check() {
 }
 checkerr() {
   local e="$1" kind="$2" out err rc=0
-  out=$(python3 expr.py "$e" 2>/tmp/exprerr.txt) || rc=$?
+  out=$(python3 expr.py "$e" 2>"$errfile") || rc=$?
   [ $rc -eq 2 ] || fail "[$e] expected exit 2, got $rc"
   [ -z "$out" ] || fail "[$e] expected empty stdout, got [$out]"
-  err=$(cat /tmp/exprerr.txt)
+  err=$(cat "$errfile")
   [ "$err" = "error: $kind" ] || fail "[$e] expected stderr [error: $kind] got [$err]"
 }
 check '1+2*3' $'1\n2\n3\n*\n+\n= 7'

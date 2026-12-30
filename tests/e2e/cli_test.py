@@ -303,7 +303,7 @@ def test_snapshot_reuse():
         return sum("-co --exclude-standard" in line for line in open(log))
 
     # touch keeps its place among the commands of a reply; the other could run at the same time as more like it.
-    cmd, free, read = ["bash", {"command": "touch -c none"}], ["bash", {"command": ":; :"}], ["read_file", {"path": "keep.txt"}]
+    cmd, free, read = ["bash", {"command": "touch -c none"}], ["bash", {"command": ":; :", "parallel": True}], ["read_file", {"path": "keep.txt"}]
     ls = ["bash", {"command": "ls"}]
     long = ["bash", {"command": ":; sleep 300", "wait_ms": 100}]
     look, wait = ["process", {"id": 1, "wait_ms": 0}], ["process", {"id": 1, "wait_ms": 100}]
@@ -439,10 +439,10 @@ def test_processes():
     def gone(name):
         return wait_for(lambda: not alive(f"{ws}/{name}") and not alive(f"{ws}/{name}_job"))
 
-    code, out, api = one_shot([[start("p1")], [["process", {"id": 1, "wait_ms": 0}]], "done"], "-y")
+    code, out, api = one_shot([[start("p1")], [["more_tools", {"tool": "process", "input": {"id": 1, "wait_ms": 0}}]], "done"], "-y")
     first, second = (r["content"] for r in api.results())
     check(code == 0 and "started" in first and "[process 1: still running; full output: " in first and
-          "(no new output)" in second, "a command can outlive its wait", out + first + second)
+          "Manage it via more_tools" in first and "(no new output)" in second, "a command can outlive its wait", out + first + second)
     log = re.search("full output: ([^]]+)", first).group(1)
     check("left running" in out and alive(f"{ws}/p1") and alive(f"{ws}/p1_job") and os.path.exists(log),
           "processes and their logs outlive a single prompt", out)

@@ -88,6 +88,15 @@ int64_t Agent::compact_threshold() const {
   return cfg_.compact_at.threshold(window_, info_.price.long_over, configured_output_limit(cfg_.provider, cfg_.model, cfg_.max_tokens));
 }
 
+int64_t Agent::estimate_prompt(size_t count) const {
+  // Prefix summaries and the first request after compaction have no applicable usage sample.
+  if (count == messages_.size() && context_tokens_ > 0) return next_prompt();
+  ImageContext context(messages_, count);
+  int64_t tokens = estimate_tokens(system_) + estimate_tokens(tools_) + 128;
+  for (size_t i = 0; i < count; ++i) tokens += estimate_tokens(context[i]) + 8;
+  return tokens;
+}
+
 int64_t Agent::next_prompt() const {
   int64_t tokens = context_tokens_;
   ImageContext context(messages_, messages_.size());
@@ -96,10 +105,10 @@ int64_t Agent::next_prompt() const {
 }
 
 void Agent::compact_if_needed() {
-  if (!cfg_.auto_compact || context_tokens_ < compact_threshold() / 3) return;  // a short history isn't what is taking up the room
-  const int64_t tokens = next_prompt();
+  if (!cfg_.auto_compact || !unaccepted()) return;
+  const int64_t tokens = estimate_prompt(messages_.size());
   if (tokens >= compact_at_ && !compact_earlier(compaction_cut(CompactionPolicy::keep(compact_threshold()))))
-    compact_at_ = tokens + kCompactRetryStep;
+    compact_at_ = tokens + std::min(kCompactRetryStep, std::max<int64_t>(1, compact_threshold() / 8));
 }
 
 void Agent::fold_old_results() {

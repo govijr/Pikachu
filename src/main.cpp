@@ -163,6 +163,14 @@ int main(int argc, char** argv) {
         return 2;
       }
     }
+    else if (a == "--deadline") {
+      const std::string v = next("--deadline");
+      auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), cfg.deadline_seconds);
+      if (err != std::errc() || end != v.data() + v.size() || cfg.deadline_seconds < 1) {
+        std::fprintf(stderr, "pikachu: --deadline needs a positive number of seconds\n");
+        return 2;
+      }
+    }
     else if (a == "--max-turns") {
       const std::string v = next("--max-turns");
       auto [end, err] = std::from_chars(v.data(), v.data() + v.size(), cfg.max_turns);
