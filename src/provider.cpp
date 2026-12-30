@@ -139,6 +139,8 @@ ModelInfo configured_model_info(const std::string& provider, const std::string& 
       if (m->price.cached >= 0) info.cache.read = m->price.cached / m->price.input;
     }
   }
+  // A server that takes requests without a key is the user's own, unless `pikachu ssh` keeps the key at the other end.
+  if (const auto* p = find_provider(provider)) info.free = !p->requires_key && !relayed() && info.price.input == 0;
   return info;
 }
 

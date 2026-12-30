@@ -126,7 +126,8 @@ An image sent to a text-only model produces a clear error before any request is 
 `price` is what the model costs in dollars per million tokens, such as
 `{"input": 0.15, "output": 0.5, "cachedInput": 0.03}`. pikachu then shows what a session cost, and uses the cache price to
 decide when folding older results saves money. Without it, some open models get the usual cache price for that model, and
-the rest are assumed to charge a tenth of the input price for cached input.
+the rest are assumed to charge a tenth of the input price for cached input. A provider with `requiresKey: false` and no
+`price` counts as your own server: its tokens cost nothing, so older results are never folded.
 
 `headers` are sent on model requests and discovery. For example, `"X-Gateway-Key": "$GATEWAY_TOKEN"` reads that
 variable. Missing variables and invalid header values fail with an error. Authentication and transport headers

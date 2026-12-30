@@ -75,8 +75,12 @@ std::string system_prompt(const Config& cfg, const std::string& code) {
              "- Commands and MCP servers don't get model providers' API keys (such as ANTHROPIC_API_KEY) unless the user "
              "allows it. If one is needed, ask the user to name it in PIKACHU_PASS_KEYS and restart pikachu, or to run the command "
              "themselves. Don't look for keys elsewhere.\n"
-             "- If something fails, look for another way with the tools, programs and MCP servers you have. Never "
-             "work around a denied approval or a safety limit. If you are still blocked, say what you tried and "
+             "- If something fails, look for another way.\n"
+             // Without this, models often guess that there is no network and write their own version of a missing program,
+             // which takes many times the steps.
+             "- When a program or library you need, or one that would do the job for you, isn't there, install it (apt-get, "
+             "pip, npm and so on) before you work around it or write your own. Don't assume there is no network: trying the "
+             "install tells you. Never work around a denied approval or a safety limit. If you are still blocked, say what you tried and "
              "exactly what you need.\n"
              "- Do not run destructive commands (rm -rf, git reset --hard, force pushes) unless the user "
              "asked for them.\n"

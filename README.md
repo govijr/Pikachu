@@ -509,18 +509,24 @@ patch, every file it names must be one). Files outside it
   four, of 1,000 bytes or more, shrink to their first two lines, up to 16 lines that mention errors, warnings or test
   totals, and their last three, with the whole result saved to a file named in it until pikachu exits. A `read_file`
   result folds to its path and available line range. Dense single-line outputs may shrink to a log path alone.
-  Folding can start at 80% of the automatic compaction threshold when it saves at least 2,500 tokens.
-  It also happens when the prompt cache has expired (or there is none) and
+  It happens when the prompt cache has expired (or there is none) and
   that saves 2,500 tokens per request, or, with the cache warm, when the tokens saved over the next requests clearly
   outweigh rewriting the cache from the first folded result (6+ results, 4,000+ tokens, at most every 8
   requests). What re-reading costs comes from the model's cache price, which `price` in `models.json` can set.
+  Nothing folds where it saves no money or little: on a server of your own (no key needed, no `price` set) and where
+  compaction starts below 64,000 tokens. There, the model mostly had to read again what was folded.
   Folded results never change again, so they stay cached. `PIKACHU_FOLD_RESULTS=off` turns it off.
 - Automatic compaction starts at 50% of the model's context window and at 225,000 tokens at the latest, or at 150,000
   if the window isn't known. For a model that charges more for long prompts, it starts before they get that long (at
   about 83,000 tokens for Claude Haiku 5.5). `--compact-at` or `PIKACHU_COMPACT_AT` replaces all of that: a share such
   as `70%`, or a number of tokens such as `300000` (kept under 95% of a known window). The window comes from
   `PIKACHU_CONTEXT_WINDOW`, else `models.json` or the catalog, else a "too long" error that states it, so pikachu
-  compacts before reaching it again.
+  compacts before reaching it again. On a window under 128,000 tokens, half would be too early: there it starts at 64,000
+  tokens, or 16,384 (or the model's `maxTokens`, if that is more) before the end. For a 49,152-token window, that is 32,768.
+- Automatic compaction keeps the latest messages word for word, up to a fifth of where it starts and 20,000 tokens at most,
+  and has the model summarize the rest: goal, what is done, facts with their source, next steps. The summary is asked to
+  stay within about 1,000 words on a small window and 3,000 on a large one, and updates the one before. Claude's API writes
+  its own.
 - The `search` tool finds literal text, files or likely declarations in the workspace. Mode `regex` uses
   ripgrep (`rg` on PATH) with the same workspace limits. For example,
   `{"mode":"symbols","query":"StreamAccumulator","glob":"src/*.cpp"}` returns matching lines grouped by path.

@@ -56,6 +56,6 @@ class InputWriter {
   std::set<std::string> custom_calls_;  // call ids written as custom tool calls, whose outputs must match
 };
 // The item that asks for the summary.
-json::Value summary_request();
+json::Value summary_request(int words);  // asks for a summary of at most this many
 
 }  // namespace ax
